@@ -1,0 +1,563 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>铁路低空安全监测与预测系统 · 三河站—大杨家坳段</title>
+  <link rel="stylesheet" href="./vendor/leaflet.css" />
+  <link rel="stylesheet" href="./css/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 顶部全局导航与实时运行状态栏 -->
+    <header class="topbar">
+      <div class="brand-group">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <div class="brand-titles">
+          <strong class="brand-name">铁路低空安全监测与预测系统</strong>
+          <span class="brand-section">合武线 · 三河站—大杨家坳段</span>
+        </div>
+      </div>
+
+      <nav class="primary-tabs" aria-label="主工作区导航">
+        <button type="button" class="nav-tab is-active" data-page="monitor">
+          <span>实时监测</span>
+          <span class="tab-count" id="navAirborneCount">4</span>
+        </button>
+        <button type="button" class="nav-tab" data-page="sandbox">
+          <span>推演沙盘</span>
+        </button>
+        <button type="button" class="nav-tab" data-page="plans">
+          <span>作业计划</span>
+        </button>
+      </nav>
+
+      <div class="topbar-controls">
+        <!-- 实时风场快捷指示（点击可展开底部场景与外部输入栏） -->
+        <button type="button" class="wind-chip" id="topWindChip" title="点击展开外部风场与场景输入">
+          <span class="wind-chip-label">实时风场</span>
+          <strong id="topWindText">6.8 m/s · 206° 西南</strong>
+        </button>
+
+        <!-- 连续仿真时钟与倍速控制（无拥挤滑块，适配 1280px–2560px 全分辨率） -->
+        <div class="clock-bar">
+          <span class="live-status-pill" id="liveStatusPill">实时运行</span>
+          <strong class="clock-digits" id="clockDisplay">08:15:00</strong>
+          <button type="button" class="btn-subtle btn-compact" id="btnPlayPause">暂停</button>
+          <div class="speed-group" role="group" aria-label="运行倍速">
+            <button type="button" class="speed-btn is-active" data-speed="1">1×</button>
+            <button type="button" class="speed-btn" data-speed="2">2×</button>
+            <button type="button" class="speed-btn" data-speed="5">5×</button>
+          </div>
+        </div>
+
+        <!-- 图层与底图菜单 -->
+        <div class="popover-anchor">
+          <button type="button" class="btn-subtle btn-compact" id="btnLayerMenu" aria-expanded="false">图层</button>
+          <div class="layer-popover" id="layerPopover" hidden>
+            <div class="popover-title">走廊图层开关</div>
+            <label class="check-row"><input type="checkbox" data-layer="band30" checked /> <span>30 m 核心区</span></label>
+            <label class="check-row"><input type="checkbox" data-layer="band100" checked /> <span>100 m 近轨带</span></label>
+            <label class="check-row"><input type="checkbox" data-layer="band300" checked /> <span>300/400 m 预警外带</span></label>
+            <label class="check-row"><input type="checkbox" data-layer="band500" /> <span>500 m 外围参考线</span></label>
+            <label class="check-row"><input type="checkbox" data-layer="workFields" checked /> <span>作业地块边界</span></label>
+            <label class="check-row"><input type="checkbox" data-layer="candidateFields" /> <span>候选田块（157 处）</span></label>
+            <label class="check-row"><input type="checkbox" data-layer="facilities" checked /> <span>铁路设施与监测点</span></label>
+            <div class="popover-divider"></div>
+            <div class="popover-title">卫星底图来源</div>
+            <label class="check-row"><input type="radio" name="baseTileMode" value="offline" checked /> <span>天地图离线影像</span></label>
+            <label class="check-row"><input type="radio" name="baseTileMode" value="online" /> <span>天地图在线服务</span></label>
+            <label class="check-row"><span>在线服务密钥</span><input id="tdtOnlineKey" type="password" autocomplete="off" spellcheck="false"></label>
+            <div class="tile-source-note" id="tileSourceStatus">当前底图：天地图离线影像</div>
+          </div>
+        </div>
+
+        <button type="button" class="btn-subtle btn-compact" id="btnMapMaint">地图维护</button>
+      </div>
+    </header>
+
+    <!-- ========================================================= -->
+    <!-- 工作区 1：实时监测（默认核心首页）                        -->
+    <!-- ========================================================= -->
+    <main class="workspace-page is-active" id="pageMonitor">
+      <div class="monitor-map-stage" id="monitorMapStage">
+        <!-- 全局 5–10 km 走廊真 GIS 卫星地图 -->
+        <div id="corridorMap" class="corridor-map" aria-label="铁路走廊实时监测地图"></div>
+
+        <!-- 历史快照回看浮动条（仅在点击历史事件或回看时出现，不挤占顶栏） -->
+        <div class="review-banner" id="reviewBanner" hidden>
+          <span class="review-tag">历史快照回看</span>
+          <span id="reviewClockText">回看时刻 08:15:00</span>
+          <input type="range" id="reviewScrubber" min="0" max="60" step="1" value="0" aria-label="历史快照时间轴" />
+          <button type="button" class="btn-primary btn-compact" id="btnReturnLive">返回实时</button>
+        </div>
+
+        <!-- 地图点击动态投放目标提示条 -->
+        <div class="spawn-hint-banner" id="spawnHintBanner" hidden>
+          <span id="spawnHintText">点击走廊地图任意位置投放新目标</span>
+          <button type="button" class="btn-subtle btn-compact" id="btnCancelSpawn">取消投放</button>
+        </div>
+
+        <!-- 顶部走廊轻量态势摘要条 -->
+        <div class="corridor-hud">
+          <div class="hud-stat">
+            <span class="hud-label">在空目标</span>
+            <strong class="hud-val" id="hudAirborneCount">4 架</strong>
+          </div>
+          <div class="hud-divider"></div>
+          <div class="hud-stat">
+            <span class="hud-label">高危 / 警戒</span>
+            <strong class="hud-val tone-high" id="hudAlertCount">1 架</strong>
+          </div>
+          <div class="hud-divider"></div>
+          <div class="hud-stat">
+            <span class="hud-label">已报计划</span>
+            <strong class="hud-val" id="hudPlanCount">5 项</strong>
+          </div>
+          <div class="hud-divider"></div>
+          <div class="hud-stat">
+            <span class="hud-label">走廊列车</span>
+            <strong class="hud-val" id="hudTrainText">G1742 即将进段</strong>
+          </div>
+          <button type="button" class="btn-hud-reset" id="btnResetCorridorView" title="回到三河站—大杨家坳走廊全景">走廊全景</button>
+        </div>
+
+        <!-- 左下联动局部预测窗（~260 m 尺度，清晰呈现已飞轨迹、变更前预测与最新 60s 预测） -->
+        <section class="closeup-card" id="closeupCard" aria-label="目标近景与60秒轨迹预测">
+          <header class="closeup-header">
+            <div class="closeup-title-wrap">
+              <span class="closeup-badge" id="closeupRiskBadge">高危</span>
+              <strong id="closeupTitle">B · 大杨家坳西植保 · 近景预测</strong>
+            </div>
+            <div class="closeup-actions">
+              <button type="button" class="btn-chip is-active" id="btnCloseupOverview" title="同屏查看作业地块、无人机与附近地面铁路">田块与铁路同屏</button>
+              <button type="button" class="btn-chip" id="btnCloseupFollow" title="以选中无人机为中心近距跟随">跟随目标</button>
+              <button type="button" class="btn-chip" id="btnCloseupExpand" title="放大或还原局部预测窗口">放大</button>
+            </div>
+          </header>
+          <div class="closeup-canvas-wrap">
+            <canvas id="closeupCanvas" width="520" height="320"></canvas>
+          </div>
+          <footer class="closeup-legend">
+            <span class="leg-item"><i class="leg-line leg-observed"></i>实测航迹</span>
+            <span class="leg-item"><i class="leg-line leg-forecast"></i>最新 60s 预测</span>
+            <span class="leg-item"><i class="leg-line leg-prev"></i>变更前预测</span>
+            <span class="leg-item"><i class="leg-line leg-coop"></i>劝离退避参考</span>
+            <span class="closeup-hint">滚轮缩放 · 拖拽平移</span>
+          </footer>
+        </section>
+
+        <!-- 底部可折叠外部输入与场景控制抽屉（严格与值守席业务面板物理隔离） -->
+        <section class="external-drawer" id="externalDrawer">
+          <div class="drawer-bar">
+            <button type="button" class="drawer-toggle" id="btnToggleDrawer" aria-expanded="false">
+              <span class="drawer-dot"></span>
+              <strong>场景与外部状态输入</strong>
+              <span class="drawer-summary" id="drawerSummaryText">山口阵风 · 6.8 m/s · 206° 西南</span>
+              <span class="drawer-chevron" id="drawerChevron">▴ 展开</span>
+            </button>
+            <div class="drawer-quick-actions">
+              <button type="button" class="btn-chip" id="btnQuickSpawnMap">+ 地图投放目标</button>
+              <button type="button" class="btn-chip" id="btnQuickDispatchTrain">立即发车</button>
+            </div>
+          </div>
+
+          <div class="drawer-body" id="drawerBody" hidden>
+            <div class="drawer-grid">
+              <!-- 列 1：演练场景密度切换 -->
+              <div class="drawer-block">
+                <div class="drawer-block-title">运行场景切换</div>
+                <div class="preset-pills" id="scenarioButtons">
+                  <button type="button" class="btn-chip is-active" data-scenario="gust">山口阵风</button>
+                  <button type="button" class="btn-chip" data-scenario="normal">平风常态</button>
+                  <button type="button" class="btn-chip" data-scenario="busy">农忙多机</button>
+                  <button type="button" class="btn-chip" data-scenario="clean">净空手投</button>
+                </div>
+                <label class="check-row compact-check">
+                  <input type="checkbox" id="chkAutoPilotResp" checked />
+                  <span>发出提醒后按飞手时延自动回执转向</span>
+                </label>
+              </div>
+
+              <!-- 列 2：实时风场动态注入 -->
+              <div class="drawer-block">
+                <div class="drawer-block-title">
+                  <span>实时风速与风吹向</span>
+                  <strong id="drawerWindReadout">6.8 m/s · 206° 西南</strong>
+                </div>
+                <div class="slider-row">
+                  <span>风速</span>
+                  <input type="range" id="inputWindSpeed" min="0" max="14" step="0.2" value="6.8" />
+                  <span id="valWindSpeed">6.8 m/s</span>
+                </div>
+                <div class="slider-row">
+                  <span>吹向</span>
+                  <input type="range" id="inputWindBearing" min="0" max="359" step="1" value="206" />
+                  <span id="valWindBearing">206°</span>
+                </div>
+                <div class="preset-pills">
+                  <button type="button" class="btn-chip" data-wind-preset="3.2,175">微风 3.2m/s</button>
+                  <button type="button" class="btn-chip" data-wind-preset="7.2,206">南西阵风 7.2m/s</button>
+                  <button type="button" class="btn-chip" data-wind-preset="10.8,206">强风 10.8m/s</button>
+                  <button type="button" class="btn-chip" data-wind-preset="6.4,25">北东风 6.4m/s</button>
+                </div>
+              </div>
+
+              <!-- 列 3：地图动态目标投放 -->
+              <div class="drawer-block">
+                <div class="drawer-block-title">外部探测目标投放</div>
+                <div class="form-inline-row">
+                  <select id="selectSpawnCategory" aria-label="投放机型">
+                    <option value="camera">未报备小型航拍机</option>
+                    <option value="sprayer">临线农业植保机</option>
+                    <option value="cargo">重载山地吊运机</option>
+                  </select>
+                  <select id="selectSpawnIntent" aria-label="飞行方向">
+                    <option value="toward_rail">朝铁路方向抵近</option>
+                    <option value="field_work">沿临近地块往返</option>
+                  </select>
+                </div>
+                <button type="button" class="btn-primary btn-block btn-compact" id="btnArmMapSpawn">点击地图任意位置投放</button>
+              </div>
+
+              <!-- 列 4：列车时刻与外部反馈注入 -->
+              <div class="drawer-block">
+                <div class="drawer-block-title">列车动态与外部信号/飞手反馈</div>
+                <div class="preset-pills">
+                  <button type="button" class="btn-chip" id="btnDispatchTrain">立即加开列车</button>
+                  <button type="button" class="btn-chip" id="btnDelayTrain">下一趟延后 20s</button>
+                  <button type="button" class="btn-chip" id="btnToggleSignal">切换选中机信号中断</button>
+                  <button type="button" class="btn-chip" id="btnSimPilotAck">收到飞手回执</button>
+                  <button type="button" class="btn-chip" id="btnSimPilotTurn">执行转向脱离</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- 右侧值守运行、风险趋势与辅助决策面板 -->
+      <aside class="monitor-sidebar" aria-label="目标队列与辅助决策面板">
+        <!-- 1. 在空目标优先级队列 -->
+        <section class="panel-card">
+          <header class="card-header">
+            <strong>在空目标风险队列</strong>
+            <div class="focus-tags">
+              <span class="focus-tag sys-focus" id="sysRecommendTag">系统优先关注 B</span>
+              <span class="focus-tag usr-focus" id="userViewingTag">当前查看 B</span>
+            </div>
+          </header>
+          <div class="target-queue" id="targetQueueList" role="listbox" aria-label="在空目标列表"></div>
+        </section>
+
+        <!-- 2. 选中目标 60 秒滚动预测与距离趋势 -->
+        <section class="panel-card" id="selectedTargetCard">
+          <header class="target-detail-header">
+            <div>
+              <div class="target-title-row">
+                <span class="risk-pill tone-high" id="detailRiskBadge">高危</span>
+                <strong class="detail-name" id="detailTargetName">B · 大杨家坳西植保</strong>
+              </div>
+              <div class="detail-meta" id="detailMetaLine">T1 重载植保机 · 老张（#P-02）· 电量 21% · 药液 18.0 kg</div>
+            </div>
+            <button type="button" class="btn-subtle btn-xs" id="btnSendToSandbox" title="提取当前时刻快照进入推演沙盘对比">转入沙盘</button>
+          </header>
+
+          <!-- 五项核心定量问答 -->
+          <div class="metrics-grid">
+            <div class="metric-box">
+              <span class="metric-label">距地面露头铁路</span>
+              <strong class="metric-value" id="metricCurDist">116.7 m</strong>
+              <span class="metric-sub" id="metricTrendText">靠近铁路 1.1 m/s</span>
+            </div>
+            <div class="metric-box">
+              <span class="metric-label">预计进入 100 m 近轨带</span>
+              <strong class="metric-value" id="metricTtc100">预计 29.2 秒后进入</strong>
+              <span class="metric-sub" id="metricMinDist">60s 预测最近 84.2 m</span>
+            </div>
+            <div class="metric-box">
+              <span class="metric-label">预计进入 30 m 核心区</span>
+              <strong class="metric-value" id="metricTtc30">未来 60 秒未预计进入</strong>
+              <span class="metric-sub" id="metricVcapText">可用空速上限 6.20 m/s</span>
+            </div>
+            <div class="metric-box">
+              <span class="metric-label">同露头段列车交叠</span>
+              <strong class="metric-value" id="metricTrainPass">G1742 次 +30s 时空交叠</strong>
+              <span class="metric-sub" id="metricObsAge">观测正常 · 1.0 Hz 更新</span>
+            </div>
+          </div>
+
+          <!-- 未来 60 秒距轨距离趋势曲线图 -->
+          <div class="trend-chart-box">
+            <div class="trend-chart-header">
+              <span>未来 60 秒距轨距离预测曲线</span>
+              <span class="trend-legend-inline">
+                <i class="dot-cyan"></i>当前预测
+                <i class="dot-green"></i>劝离参考
+                <i class="dot-train"></i>列车过段窗
+              </span>
+            </div>
+            <canvas id="distanceTrendCanvas" width="356" height="126"></canvas>
+          </div>
+        </section>
+
+        <!-- 3. 风险判断依据、处置建议与四步核销 -->
+        <section class="panel-card">
+          <header class="card-header">
+            <strong>风险依据与辅助决策</strong>
+            <span class="verify-status-pill" id="verifyStatusPill">常态监测中</span>
+          </header>
+          <ul class="reason-list" id="riskReasonList"></ul>
+          <div class="advice-box" id="adviceSummaryBox"></div>
+          <div class="action-btn-row">
+            <button type="button" class="btn-primary" id="btnActionNotice">发送劝离提醒</button>
+            <button type="button" class="btn-warn" id="btnActionRailDuty">通报行车值班室</button>
+          </div>
+
+          <!-- 严格四步核销进度条 -->
+          <div class="verify-stepper" id="verifyStepper">
+            <div class="v-step" data-vstep="notice">1. 提醒已发</div>
+            <div class="v-step" data-vstep="ack">2. 收到回执</div>
+            <div class="v-step" data-vstep="turning">3. 实测转离</div>
+            <div class="v-step" data-vstep="cleared">4. 风险解除</div>
+          </div>
+        </section>
+
+        <!-- 4. 实时事件流（点击任一条目可回看该时刻历史快照） -->
+        <section class="panel-card events-card">
+          <header class="card-header">
+            <strong>实时监测事件记录</strong>
+            <span class="muted-hint">点击事件可回看快照</span>
+          </header>
+          <div class="event-stream" id="monitorEventList"></div>
+        </section>
+      </aside>
+    </main>
+
+    <!-- ========================================================= -->
+    <!-- 工作区 2：推演沙盘（快照克隆 A/B 变量对比与候选田块检验） -->
+    <!-- ========================================================= -->
+    <main class="workspace-page" id="pageSandbox" hidden>
+      <div class="sandbox-layout">
+        <!-- 左侧沙盘条件设定栏 -->
+        <aside class="sandbox-controls">
+          <section class="panel-card">
+            <header class="card-header">
+              <strong>沙盘推演基线来源</strong>
+              <button type="button" class="btn-primary btn-xs" id="btnCloneFromLive">导入实时当前目标</button>
+            </header>
+            <div class="sandbox-source-summary" id="sandboxSourceSummary">
+              已载入目标 B（大杨家坳西侧田 2-43）快照，独立推演不影响后台实时监测。
+            </div>
+            <div class="form-group">
+              <label for="sandboxFieldFilter">或从 157 处候选田块选取测试地块</label>
+              <div class="form-inline-row">
+                <select id="sandboxFieldFilter" aria-label="候选田块类别筛选">
+                  <option value="重点候选">重点候选（14 处）</option>
+                  <option value="条件关注">条件关注（58 处）</option>
+                  <option value="all">全部候选田块（157 处）</option>
+                </select>
+                <select id="sandboxFieldSelect" aria-label="选择候选田块"></select>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel-card">
+            <header class="card-header">
+              <strong>A/B 对照参数调节</strong>
+              <button type="button" class="btn-subtle btn-xs" id="btnResetSandboxParams">恢复基线值</button>
+            </header>
+
+            <div class="slider-row">
+              <span>推演风速</span>
+              <input type="range" id="sbWindSpeed" min="0" max="15" step="0.2" value="6.8" />
+              <span id="sbWindSpeedVal">6.8 m/s</span>
+            </div>
+            <div class="slider-row">
+              <span>风吹向角</span>
+              <input type="range" id="sbWindBearing" min="0" max="359" step="1" value="206" />
+              <span id="sbWindBearingVal">206°</span>
+            </div>
+            <div class="slider-row">
+              <span>起始电量</span>
+              <input type="range" id="sbBattery" min="10" max="100" step="1" value="21" />
+              <span id="sbBatteryVal">21%</span>
+            </div>
+            <div class="slider-row">
+              <span>挂载重量</span>
+              <input type="range" id="sbPayload" min="0" max="30" step="0.5" value="18" />
+              <span id="sbPayloadVal">18.0 kg</span>
+            </div>
+            <div class="slider-row">
+              <span>响应时延</span>
+              <input type="range" id="sbDelaySec" min="2" max="25" step="1" value="6" />
+              <span id="sbDelaySecVal">6 秒</span>
+            </div>
+          </section>
+
+          <section class="panel-card">
+            <header class="card-header">
+              <strong>60 秒反事实对照结论</strong>
+            </header>
+            <div class="sb-verdict-box" id="sbVerdictBox"></div>
+            <table class="sb-compare-table">
+              <thead>
+                <tr>
+                  <th>评估指标</th>
+                  <th>方案 A（继续原航线）</th>
+                  <th>方案 B（按时延退避）</th>
+                </tr>
+              </thead>
+              <tbody id="sbCompareTbody"></tbody>
+            </table>
+          </section>
+        </aside>
+
+        <!-- 右侧沙盘二维轨迹对比画布与距离对比曲线 -->
+        <section class="sandbox-stage">
+          <div class="panel-card sandbox-canvas-card">
+            <header class="card-header">
+              <strong id="sbStageTitle">二维轨迹反事实对照图（未来 60 秒）</strong>
+              <div class="closeup-legend">
+                <span class="leg-item"><i class="leg-line leg-forecast"></i>方案 A：不干预继续原航线</span>
+                <span class="leg-item"><i class="leg-line leg-coop"></i>方案 B：响应后转向安全退避点</span>
+              </div>
+            </header>
+            <div class="sb-canvas-wrap">
+              <canvas id="sandboxMapCanvas" width="880" height="430"></canvas>
+            </div>
+          </div>
+
+          <div class="panel-card sandbox-trend-card">
+            <header class="card-header">
+              <strong>方案 A / 方案 B 未来 60 秒距轨距离对比曲线</strong>
+              <span class="muted-hint" id="sbCapReadout">当前设定下可用空速上限 V_cap = 6.20 m/s</span>
+            </header>
+            <canvas id="sandboxTrendCanvas" width="880" height="175"></canvas>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <!-- ========================================================= -->
+    <!-- 工作区 3：作业计划（飞手报备台账、飞前改期与历史事件复盘）-->
+    <!-- ========================================================= -->
+    <main class="workspace-page" id="pagePlans" hidden>
+      <div class="plans-layout">
+        <section class="plans-main">
+          <!-- 顶部统计指标卡 -->
+          <div class="plan-kpi-row" id="planKpiRow"></div>
+
+          <!-- 今日报备作业计划与飞手通讯录表格 -->
+          <div class="panel-card">
+            <header class="card-header">
+              <strong>今日报备作业计划与飞手联络台账</strong>
+              <span class="muted-hint" id="planWindCompareHint">当前走廊风速 6.8 m/s · 超出部分临线植保机型作业上限</span>
+            </header>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>计划编号</th>
+                    <th>作业地块</th>
+                    <th>飞手与联系方式</th>
+                    <th>作业机型 / 抗风上限</th>
+                    <th>计划时段</th>
+                    <th>状态</th>
+                    <th>联动操作</th>
+                  </tr>
+                </thead>
+                <tbody id="plansTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- 新增报备作业计划表单（提交后直接同步至实时监测） -->
+          <div class="panel-card">
+            <header class="card-header">
+              <strong>新增报备作业计划</strong>
+              <span class="muted-hint">提交并勾选立即升空后，目标将直接进入「实时监测」走廊</span>
+            </header>
+            <form id="newPlanForm" class="new-plan-form">
+              <label>
+                <span>作业地块</span>
+                <select id="planFieldSelect" required></select>
+              </label>
+              <label>
+                <span>飞手姓名</span>
+                <input type="text" id="planPilotName" value="陈师傅" required />
+              </label>
+              <label>
+                <span>联系电话</span>
+                <input type="text" id="planPilotPhone" value="139****6320" required />
+              </label>
+              <label>
+                <span>作业机型</span>
+                <select id="planUavModel">
+                  <option value="T25 农业植保机" data-symbol="sprayer">T25 农业植保机</option>
+                  <option value="T50 重载植保机" data-symbol="sprayer">T50 重载植保机</option>
+                  <option value="FC30 重载吊运机" data-symbol="cargo">FC30 重载吊运机</option>
+                </select>
+              </label>
+              <label>
+                <span>作业时段</span>
+                <input type="text" id="planTimeWindow" value="09:00–10:30" required />
+              </label>
+              <label>
+                <span>抗风上限 (m/s)</span>
+                <input type="number" id="planWindLimit" value="6.5" min="3" max="14" step="0.5" required />
+              </label>
+              <label class="check-row form-check">
+                <input type="checkbox" id="planLaunchNow" checked />
+                <span>提交后立即按航线升空</span>
+              </label>
+              <button type="submit" class="btn-primary">登记计划</button>
+            </form>
+          </div>
+        </section>
+
+        <!-- 右侧监测与处置历史事件归档 -->
+        <aside class="plans-archive">
+          <div class="panel-card archive-card">
+            <header class="card-header">
+              <strong>监测与处置事件归档</strong>
+              <span class="muted-hint">点击回看定位现场快照</span>
+            </header>
+            <div class="archive-list" id="archiveEventList"></div>
+          </div>
+        </aside>
+      </div>
+    </main>
+
+    <!-- 地图维护与坐标拾取弹窗（默认收起，不干扰日常监测界面） -->
+    <div class="modal-backdrop" id="maintModal" hidden>
+      <div class="modal-dialog" role="dialog" aria-labelledby="maintModalTitle">
+        <header class="card-header">
+          <strong id="maintModalTitle">地图维护与坐标拾取工具</strong>
+          <button type="button" class="btn-subtle btn-xs" id="btnCloseMaint">关闭</button>
+        </header>
+        <div class="modal-body">
+          <p class="maint-desc">开启坐标拾取后，在走廊卫星地图上点击即可复制经纬度与局部平面米制坐标，用于现场设备点位或田界校核。</p>
+          <div class="form-inline-row">
+            <button type="button" class="btn-primary btn-compact" id="btnToggleCoordPick">开启地图坐标拾取</button>
+            <button type="button" class="btn-subtle btn-compact" id="btnFitCorridorMaint">重置走廊标准视角</button>
+          </div>
+          <div class="coord-pick-output" id="coordPickOutput">尚未拾取坐标点</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 核心依赖与模块化业务脚本 -->
+  <script src="./vendor/leaflet.js"></script>
+  <!-- 本机有离线瓦片时加载索引，克隆后可直接使用参考图。 -->
+  <script src="./offline_map/catalog.js" onerror="window.RAILWAY_TDT_OFFLINE = null"></script>
+  <script src="./js/physics_engine.js"></script>
+  <script src="./js/geo_data.js"></script>
+  <script src="./js/candidate_fields_data.js"></script>
+  <script src="./js/realtime_world.js"></script>
+  <script src="./js/map_view.js"></script>
+  <script src="./js/closeup_view.js"></script>
+  <script src="./js/app_controller.js"></script>
+</body>
+</html>

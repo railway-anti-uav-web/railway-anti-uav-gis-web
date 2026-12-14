@@ -1,0 +1,402 @@
+// 铁路低空安全平面运动学与滚动 60 秒轨迹预测动力学引擎。
+// 核心职责：
+// 1. 经纬度与局部米制平面坐标（以三河口走廊中心为基准）双向投影；
+// 2. 根据无人机剩余电量、当前挂载重量计算实时最大空速上限 V_cap；
+// 3. 合成期望航速与环境风矢量，解算抗风补偿饱和与真实对地漂移速度；
+// 4. 独立计算各露头铁路段最近距离与投影点（短隧地下段严格豁免红/橙风险带）；
+// 5. 为候选田块自动生成往返作业航线与远离铁路一侧的安全退避点。
+window.PhysicsEngine = (function () {
+  // 物理积分步长（秒）与默认滚动预测窗口（秒）
+  const DT = 0.1;
+  const HORIZON = 60;
+
+  // 三河站—大杨家坳走廊局部平面投影基准点
+  const REF_LAT = 31.2702;
+  const REF_LNG = 115.2078;
+  const M_PER_LAT = 111132;
+  const M_PER_LNG = 111320 * Math.cos((REF_LAT * Math.PI) / 180);
+
+  // 铁路地面风险带标准阈值（米）
+  const CORE = 30;
+  const NEAR = 100;
+
+  // 将 [纬度, 经度] 转换为局部平面米制坐标 { x: 东向米, y: 北向米 }
+  function llToXY([lat, lng]) {
+    return {
+      x: (lng - REF_LNG) * M_PER_LNG,
+      y: (lat - REF_LAT) * M_PER_LAT
+    };
+  }
+
+  // 将局部平面米制坐标 { x, y } 还原为 [纬度, 经度]
+  function xyToLL({ x, y }) {
+    return [
+      REF_LAT + y / M_PER_LAT,
+      REF_LNG + x / M_PER_LNG
+    ];
+  }
+
+  // 根据剩余电量百分比与当前载荷计算最大可用空速上限 V_cap（m/s）
+  // 电量低于 25% 时出现明显低压限功率衰减；满电高电压段（>40%）具备充足峰值推力余量以支撑常规顶风往返折返作业
+  function computeVcap(batteryPct, payloadKg, baseSpeed = 9, ratedPayload = 30) {
+    const safeBattery = Number.isFinite(batteryPct) ? batteryPct : 65;
+    const safePayload = Number.isFinite(payloadKg) ? payloadKg : 0;
+    const lowBatFactor = Math.min(1, Math.max(0.35, safeBattery / 25));
+    const highVoltReserve = safeBattery > 40 ? 1 + 0.35 * Math.min(1, (safeBattery - 40) / 45) : 1;
+    const loadFraction = ratedPayload > 0 ? Math.min(1, Math.max(0, safePayload / ratedPayload)) : 0;
+    return baseSpeed * lowBatFactor * highVoltReserve * (1 - 0.30 * loadFraction);
+  }
+
+  // 按标准罗盘方位角（0° 正北顺时针，表示风吹去的方向）计算风场平面速度矢量
+  function windVectorFromBearing(windSpeed, bearingDeg = 206) {
+    const norm = ((Number(bearingDeg) % 360) + 360) % 360;
+    const rad = (norm * Math.PI) / 180;
+    return {
+      x: windSpeed * Math.sin(rad),
+      y: windSpeed * Math.cos(rad)
+    };
+  }
+
+  // 兼容旧版 AnyLogic 角度（正东逆时针）风矢量换算
+  function windVector(windSpeed, anyLogicDirection = 244) {
+    const bearingDeg = ((450 - anyLogicDirection) % 360 + 360) % 360;
+    return windVectorFromBearing(windSpeed, bearingDeg);
+  }
+
+  // 将 AnyLogic 角度换算为标准罗盘方位角（0° 正北顺时针）
+  function compassBearingFromAnyLogic(direction = 244) {
+    return Math.round(((450 - direction) % 360 + 360) % 360);
+  }
+
+  // 将标准罗盘方位角格式化为易读方向文本，例如 "206° 西南"
+  function formatBearingText(bearingDeg) {
+    const norm = Math.round(((Number(bearingDeg) % 360) + 360) % 360);
+    const dirs = ["正北", "东北", "正东", "东南", "正南", "西南", "正西", "西北"];
+    const idx = Math.round(norm / 45) % 8;
+    return `${norm}° ${dirs[idx]}`;
+  }
+
+  // 单步运动学积分：
+  // 飞控尝试以空速向量 (desired - wind) 抵消风漂；若所需空速超过 V_cap，则发生抗风补偿饱和，产生顺风偏航
+  function stepKinematics(position, desired, wind, cap, dt = DT) {
+    const required = {
+      x: desired.x - wind.x,
+      y: desired.y - wind.y
+    };
+    const reqSpeed = Math.hypot(required.x, required.y);
+    const ratio = reqSpeed > 0 ? Math.min(1, cap / reqSpeed) : 1;
+    const vx = wind.x + required.x * ratio;
+    const vy = wind.y + required.y * ratio;
+    return {
+      position: {
+        x: position.x + vx * dt,
+        y: position.y + vy * dt
+      },
+      groundVelocity: { x: vx, y: vy },
+      groundSpeed: Math.hypot(vx, vy),
+      requiredAirspeed: reqSpeed,
+      saturated: reqSpeed > cap + 1e-4
+    };
+  }
+
+  // 单步航点跟踪：实况世界推进与未来 60 秒滚动快进预测共用此函数，保证推演与实际飞行物理完全一致
+  function advanceRoute({ position, waypoints, waypointIndex, desiredSpeed, wind, cap, overrideTarget, dt = DT }) {
+    let nextIdx = waypointIndex || 0;
+    if (!overrideTarget && waypoints && waypoints.length > 1) {
+      const curWp = waypoints[nextIdx % waypoints.length];
+      if (Math.hypot(position.x - curWp.x, position.y - curWp.y) < 5.5) {
+        nextIdx = (nextIdx + 1) % waypoints.length;
+      }
+    }
+    const target = overrideTarget || (waypoints && waypoints.length ? waypoints[nextIdx % waypoints.length] : position);
+    const dx = target.x - position.x;
+    const dy = target.y - position.y;
+    const distance = Math.hypot(dx, dy);
+    const factor = distance > 0.05 ? Math.min(desiredSpeed, distance / dt) / distance : 0;
+    const step = stepKinematics(position, { x: dx * factor, y: dy * factor }, wind, cap, dt);
+    return {
+      ...step,
+      waypointIndex: nextIdx,
+      remainingToTarget: distance
+    };
+  }
+
+  // 计算目标到所有地面露头铁路折线段的最近距离、最近点坐标、所属露头段索引及段内里程
+  // 注意：短隧地下段不在 sections 中传入，严格落实地下短隧豁免规则
+  function nearestOnTrackDetailed(position, sections, flatEnds = false) {
+    let nearest = Infinity;
+    let bestPoint = { x: position.x, y: position.y };
+    let bestSectionIndex = -1;
+    let bestAlongMeters = 0;
+
+    for (let sIdx = 0; sIdx < sections.length; sIdx++) {
+      const line = sections[sIdx];
+      let accLen = 0;
+      for (let i = 1; i < line.length; i++) {
+        const a = line[i - 1];
+        const b = line[i];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const segLenSq = dx * dx + dy * dy;
+        const segLen = Math.sqrt(segLenSq);
+        if (!segLenSq) continue;
+
+        const f = ((position.x - a.x) * dx + (position.y - a.y) * dy) / segLenSq;
+        if (flatEnds && ((i === 1 && f < 0) || (i === line.length - 1 && f > 1))) {
+          accLen += segLen;
+          continue;
+        }
+        const t = Math.max(0, Math.min(1, f));
+        const px = a.x + t * dx;
+        const py = a.y + t * dy;
+        const dist = Math.hypot(position.x - px, position.y - py);
+        if (dist < nearest) {
+          nearest = dist;
+          bestPoint = { x: px, y: py };
+          bestSectionIndex = sIdx;
+          bestAlongMeters = accLen + t * segLen;
+        }
+        accLen += segLen;
+      }
+    }
+    return {
+      distance: nearest,
+      point: bestPoint,
+      sectionIndex: bestSectionIndex,
+      alongSectionMeters: bestAlongMeters
+    };
+  }
+
+  // 简版最近点查询（保持向下兼容）
+  function nearestOnTrack(position, sections, flatEnds = false) {
+    const res = nearestOnTrackDetailed(position, sections, flatEnds);
+    return { distance: res.distance, point: res.point };
+  }
+
+  // 计算点到地面露头铁路的最近平面距离（米）
+  function distanceToTrack(position, sections, flatEnds = false) {
+    return nearestOnTrackDetailed(position, sections, flatEnds).distance;
+  }
+
+  // 根据任意候选田块多边形顶点自动生成内部往返植保航线及远离铁轨一侧的安全退避点
+  function buildFieldWorkRoute(coords, sectionsXY) {
+    if (!Array.isArray(coords) || coords.length < 3) return null;
+    const pts = coords.map(llToXY);
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    let sumX = 0, sumY = 0;
+    for (const p of pts) {
+      minX = Math.min(minX, p.x);
+      maxX = Math.max(maxX, p.x);
+      minY = Math.min(minY, p.y);
+      maxY = Math.max(maxY, p.y);
+      sumX += p.x;
+      sumY += p.y;
+    }
+    const cx = sumX / pts.length;
+    const cy = sumY / pts.length;
+    const spanX = Math.max(24, maxX - minX);
+    const spanY = Math.max(24, maxY - minY);
+
+    // 在田块内部按收缩包络生成 4 个往返作业航点
+    const insetX = spanX * 0.22;
+    const insetY = spanY * 0.22;
+    const wpXY = spanX >= spanY
+      ? [
+          { x: minX + insetX, y: minY + insetY },
+          { x: maxX - insetX, y: minY + insetY },
+          { x: maxX - insetX, y: maxY - insetY },
+          { x: minX + insetX, y: maxY - insetY }
+        ]
+      : [
+          { x: minX + insetX, y: minY + insetY },
+          { x: minX + insetX, y: maxY - insetY },
+          { x: maxX - insetX, y: maxY - insetY },
+          { x: maxX - insetX, y: minY + insetY }
+        ];
+
+    // 计算田块中心相对最近露头铁路的法向远离方向，生成安全退避降落点
+    const centerInfo = sectionsXY && sectionsXY.length
+      ? nearestOnTrackDetailed({ x: cx, y: cy }, sectionsXY, false)
+      : { distance: 300, point: { x: cx, y: cy - 200 } };
+    let awayX = cx - centerInfo.point.x;
+    let awayY = cy - centerInfo.point.y;
+    const awayNorm = Math.hypot(awayX, awayY) || 1;
+    awayX /= awayNorm;
+    awayY /= awayNorm;
+
+    // 退避点设在田块背离铁路一侧外延 45 m 处，确保脱离近轨风险带
+    const retreatDist = Math.max(55, Math.min(115, Math.max(spanX, spanY) * 0.55));
+    const guideXY = {
+      x: cx + awayX * retreatDist,
+      y: cy + awayY * retreatDist
+    };
+
+    return {
+      centerLL: xyToLL({ x: cx, y: cy }),
+      startLL: xyToLL(wpXY[0]),
+      waypointsLL: wpXY.map(xyToLL),
+      guideTargetLL: xyToLL(guideXY),
+      centerTrackDist: +centerInfo.distance.toFixed(1)
+    };
+  }
+
+  // 固定时长轨迹快速仿真：供推演沙盘 A/B 变量对比、候选地块批量检验调用
+  function simulate({
+    setup,
+    wind,
+    sections,
+    trainWindow = null,
+    respondAt = null,
+    customTarget = null,
+    startOverride = null,
+    horizon = HORIZON,
+    waypointIndex = 0
+  }) {
+    const startLL = startOverride || setup.start;
+    let position = llToXY(startLL);
+    const targets = (setup.waypoints || [startLL]).map(llToXY);
+    const exitXY = respondAt === null ? null : llToXY(customTarget || setup.guideTarget || startLL);
+    const cap = computeVcap(setup.battery, setup.payload, setup.baseSpeed, setup.ratedPayload);
+
+    const pathLL = [startLL.slice()];
+    const frames = [pathLL[0]];
+    const bands = [];
+    const saturation = [];
+    const trackDistances = [];
+    const bandDistances = [];
+    const secSamples = [];
+
+    let index = waypointIndex;
+    let saturatedSteps = 0;
+    let ttcRed = null;
+    let ttcNear = null;
+    let overlap = false;
+    let nearOverlap = false;
+    let reached = false;
+    let arrival = null;
+    let closest = Infinity;
+
+    const totalSteps = Math.round(horizon / DT);
+    for (let step = 0; step <= totalSteps; step++) {
+      const elapsed = +(step * DT).toFixed(1);
+      let saturated = false;
+
+      if (step > 0) {
+        const isExiting = Boolean(exitXY && elapsed >= respondAt);
+        const wantSpeed = isExiting ? (setup.exitDesiredSpeed || Math.max(4.4, setup.desiredSpeed)) : setup.desiredSpeed;
+        const motion = advanceRoute({
+          position,
+          waypoints: targets,
+          waypointIndex: index,
+          desiredSpeed: wantSpeed,
+          wind,
+          cap,
+          overrideTarget: isExiting ? exitXY : null,
+          dt: DT
+        });
+        index = motion.waypointIndex;
+        position = motion.position;
+        if (motion.saturated) saturatedSteps++;
+        saturated = motion.saturated;
+        const coord = xyToLL(position);
+        frames.push(coord);
+        if (step % 10 === 0) pathLL.push(coord);
+      }
+
+      const distance = distanceToTrack(position, sections, false);
+      const bandDistance = distanceToTrack(position, sections, true);
+      trackDistances.push(distance);
+      bandDistances.push(bandDistance);
+      closest = Math.min(closest, distance);
+
+      const band = bandDistance <= CORE ? 2 : bandDistance <= NEAR ? 1 : 0;
+      bands.push(band);
+      saturation.push(saturated);
+
+      if (step % 10 === 0) {
+        secSamples.push({
+          sec: Math.round(elapsed),
+          dist: +distance.toFixed(1),
+          bandDist: +bandDistance.toFixed(1),
+          band,
+          coord: frames[frames.length - 1]
+        });
+      }
+
+      const inTrainWin = Boolean(trainWindow && elapsed >= trainWindow[0] && elapsed <= trainWindow[1]);
+      if (bandDistance <= NEAR) {
+        if (ttcNear === null) ttcNear = elapsed;
+        if (inTrainWin) nearOverlap = true;
+      }
+      if (bandDistance <= CORE) {
+        if (ttcRed === null) ttcRed = elapsed;
+        if (inTrainWin) overlap = true;
+      }
+
+      if (exitXY && elapsed >= respondAt && Math.hypot(position.x - exitXY.x, position.y - exitXY.y) <= (setup.arrivalRadius || 10)) {
+        reached = true;
+        arrival = elapsed;
+        if (pathLL[pathLL.length - 1] !== frames[frames.length - 1]) {
+          pathLL.push(frames[frames.length - 1]);
+        }
+        // 抵达安全退避点后保持悬停停降，补齐剩余秒级采样供趋势图对齐横轴
+        const holdCoord = frames[frames.length - 1];
+        const holdDist = +distance.toFixed(1);
+        const holdBandDist = +bandDistance.toFixed(1);
+        for (let remSec = Math.ceil(elapsed + 0.01); remSec <= horizon; remSec++) {
+          secSamples.push({
+            sec: remSec,
+            dist: holdDist,
+            bandDist: holdBandDist,
+            band,
+            coord: holdCoord
+          });
+        }
+        break;
+      }
+    }
+
+    return {
+      pathLL,
+      frames,
+      secSamples,
+      trackDistances,
+      bandDistances,
+      cap: +cap.toFixed(2),
+      minTrackDist: +closest.toFixed(1),
+      endTrackDist: +trackDistances[trackDistances.length - 1].toFixed(1),
+      ttcRed,
+      ttcNear,
+      overlap,
+      nearOverlap,
+      reached,
+      arrival,
+      bands,
+      saturation,
+      respondAt,
+      saturated: saturatedSteps > 0,
+      saturationSeconds: +(saturatedSteps * DT).toFixed(1)
+    };
+  }
+
+  return {
+    horizon: HORIZON,
+    step: DT,
+    coreMeters: CORE,
+    nearMeters: NEAR,
+    llToXY,
+    xyToLL,
+    computeVcap,
+    windVector,
+    windVectorFromBearing,
+    compassBearingFromAnyLogic,
+    formatBearingText,
+    stepKinematics,
+    advanceRoute,
+    nearestOnTrackDetailed,
+    nearestOnTrack,
+    distanceToTrack,
+    buildFieldWorkRoute,
+    simulate
+  };
+})();

@@ -1,0 +1,24 @@
+# 本地配置与密钥
+.env
+.env.*
+!.env.example
+*.local.json
+*.local.js
+
+# 离线瓦片、瓦片索引和高清拼接图留在本机
+/offline_map/
+
+# Python 环境与缓存
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# 编辑器与系统文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# 本地运行日志
+*.log

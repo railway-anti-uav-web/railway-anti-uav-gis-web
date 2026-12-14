@@ -1,0 +1,970 @@
+// 局部近景轨迹预测画布（~260 m 战术尺度）、60 秒距轨距离趋势图与沙盘 A/B 反事实对比绘图模块。
+// 核心职责：
+// 1. 解决 5 km 走廊总览图上 60 秒预测线过短的问题，在局部近景窗清晰展示：
+//    实测历史航迹、变更前预测线、最新 60 秒滚动预测线（含 +15s/+30s/+60s 刻度）及劝离退避参考线；
+// 2. 支持 2-43 地块写实三维底板配准渲染，其余任意区域自动配准叠加本地离线天地图卫星瓦片；
+// 3. 支持「田块与铁路同屏」与「跟随目标」双镜头切换、滚轮缩放、鼠标拖拽及铁路移出画面时的边缘方位距离指示；
+// 4. 绘制未来 60 秒距轨距离趋势曲线（叠加 100 m / 30 m 风险阈值线与同段列车通过时间窗阴影）；
+// 5. 为「推演沙盘」绘制方案 A（不干预）与方案 B（按时延退避）的二维轨迹对比图与距离对比曲线。
+window.CloseupGraphics = (function () {
+  const geo = window.RAILWAY_GEO;
+  const physics = window.PhysicsEngine;
+  const offlineCatalog = window.RAILWAY_TDT_OFFLINE;
+
+  // 预加载 2-43 写实三维场景底板与离线天地图瓦片缓存
+  const imageCache = new Map();
+  const offlineSet17 = new Set(offlineCatalog?.tiles?.img?.["17"] || []);
+  const offlineSet16 = new Set(offlineCatalog?.tiles?.img?.["16"] || []);
+
+  function getCachedImage(src, onLoadRedraw) {
+    if (imageCache.has(src)) return imageCache.get(src);
+    const img = new Image();
+    const record = { img, loaded: false, failed: false };
+    img.onload = () => {
+      record.loaded = true;
+      onLoadRedraw?.();
+    };
+    img.onerror = () => {
+      record.failed = true;
+    };
+    img.src = src;
+    imageCache.set(src, record);
+    return record;
+  }
+
+  // Web Mercator 经纬度转瓦片浮点坐标
+  function llToTileFloat(lat, lng, z) {
+    const n = 2 ** z;
+    const x = ((lng + 180) / 360) * n;
+    const rad = (lat * Math.PI) / 180;
+    const y = ((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2) * n;
+    return { x, y };
+  }
+
+  // Web Mercator 整数瓦片左上/右下角转经纬度
+  function tileBoundsLL(tx, ty, z) {
+    const n = 2 ** z;
+    const lng1 = (tx / n) * 360 - 180;
+    const lng2 = ((tx + 1) / n) * 360 - 180;
+    const lat1 = (Math.atan(Math.sinh(Math.PI * (1 - (2 * ty) / n))) * 180) / Math.PI;
+    const lat2 = (Math.atan(Math.sinh(Math.PI * (1 - (2 * (ty + 1)) / n))) * 180) / Math.PI;
+    return { nw: [lat1, lng1], se: [lat2, lng2] };
+  }
+
+  // 适配高分屏 DPR 调整 Canvas 物理像素尺寸
+  function syncCanvasDpr(canvas) {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(200, Math.round(rect.width));
+    const h = Math.max(110, Math.round(rect.height));
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { ctx, w, h };
+  }
+
+  // 在米制视口上绘制配准后的实景底板（2-43 区域优先绘制写实三维底板，全局覆盖离线卫星瓦片 + 战术网格）
+  function drawTerrainBaseplate(ctx, w, h, view, onAssetLoaded) {
+    ctx.fillStyle = "#081521";
+    ctx.fillRect(0, 0, w, h);
+
+    // 1. 先铺设离线天地图卫星瓦片（优先 Z17，缺失处回退 Z16）
+    const nwLL = physics.xyToLL({
+      x: view.cx - w / (2 * view.ppm),
+      y: view.cy + h / (2 * view.ppm)
+    });
+    const seLL = physics.xyToLL({
+      x: view.cx + w / (2 * view.ppm),
+      y: view.cy - h / (2 * view.ppm)
+    });
+
+    const zoomUse = view.ppm >= 0.85 ? 17 : 16;
+    const tileSet = zoomUse === 17 ? offlineSet17 : offlineSet16;
+    const tNW = llToTileFloat(nwLL[0], nwLL[1], zoomUse);
+    const tSE = llToTileFloat(seLL[0], seLL[1], zoomUse);
+    const minTx = Math.floor(tNW.x);
+    const maxTx = Math.floor(tSE.x);
+    const minTy = Math.floor(tNW.y);
+    const maxTy = Math.floor(tSE.y);
+
+    if (maxTx - minTx <= 12 && maxTy - minTy <= 10) {
+      for (let tx = minTx; tx <= maxTx; tx++) {
+        for (let ty = minTy; ty <= maxTy; ty++) {
+          let useZ = zoomUse;
+          let useX = tx;
+          let useY = ty;
+          if (!tileSet.has(`${useX}/${useY}`)) {
+            if (zoomUse === 17 && offlineSet16.has(`${Math.floor(tx / 2)}/${Math.floor(ty / 2)}`)) {
+              useZ = 16;
+              useX = Math.floor(tx / 2);
+              useY = Math.floor(ty / 2);
+            } else {
+              continue;
+            }
+          }
+          const rec = getCachedImage(`./offline_map/tiles/img/${useZ}/${useX}/${useY}.png`, onAssetLoaded);
+          if (rec.loaded) {
+            const b = tileBoundsLL(useX, useY, useZ);
+            const nwXY = physics.llToXY(b.nw);
+            const seXY = physics.llToXY(b.se);
+            const sx1 = w / 2 + (nwXY.x - view.cx) * view.ppm;
+            const sy1 = h / 2 - (nwXY.y - view.cy) * view.ppm;
+            const sx2 = w / 2 + (seXY.x - view.cx) * view.ppm;
+            const sy2 = h / 2 - (seXY.y - view.cy) * view.ppm;
+            ctx.drawImage(rec.img, sx1, sy1, sx2 - sx1 + 0.6, sy2 - sy1 + 0.6);
+          }
+        }
+      }
+    }
+
+    // 2. 若视口覆盖 2-43 大杨家坳西侧重点田，叠加高精度写实三维手绘场景底板
+    const s3d = geo.field243Scene3D;
+    if (s3d && Math.hypot(view.cx - s3d.centerXY.x, view.cy - s3d.centerXY.y) < 620) {
+      const rec3d = getCachedImage(s3d.image, onAssetLoaded);
+      if (rec3d.loaded) {
+        const halfWm = s3d.nativeW / (2 * s3d.ppm);
+        const halfHm = s3d.nativeH / (2 * s3d.ppm);
+        const dx = w / 2 + (s3d.centerXY.x - halfWm - view.cx) * view.ppm;
+        const dy = h / 2 - (s3d.centerXY.y + halfHm - view.cy) * view.ppm;
+        const dw = (halfWm * 2) * view.ppm;
+        const dh = (halfHm * 2) * view.ppm;
+        ctx.save();
+        ctx.globalAlpha = 0.92;
+        ctx.drawImage(rec3d.img, dx, dy, dw, dh);
+        ctx.restore();
+      }
+    }
+
+    // 3. 叠加柔和暗色战术滤镜与米制坐标暗格线，提升预测航迹与风险线对比度
+    ctx.fillStyle = "rgba(6, 15, 25, 0.34)";
+    ctx.fillRect(0, 0, w, h);
+
+    const gridStepM = view.ppm >= 1.6 ? 50 : 100;
+    const minXm = Math.floor((view.cx - w / (2 * view.ppm)) / gridStepM) * gridStepM;
+    const maxXm = Math.ceil((view.cx + w / (2 * view.ppm)) / gridStepM) * gridStepM;
+    const minYm = Math.floor((view.cy - h / (2 * view.ppm)) / gridStepM) * gridStepM;
+    const maxYm = Math.ceil((view.cy + h / (2 * view.ppm)) / gridStepM) * gridStepM;
+
+    ctx.strokeStyle = "rgba(130, 185, 230, 0.11)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let gx = minXm; gx <= maxXm; gx += gridStepM) {
+      const px = w / 2 + (gx - view.cx) * view.ppm;
+      ctx.moveTo(px, 0);
+      ctx.lineTo(px, h);
+    }
+    for (let gy = minYm; gy <= maxYm; gy += gridStepM) {
+      const py = h / 2 - (gy - view.cy) * view.ppm;
+      ctx.moveTo(0, py);
+      ctx.lineTo(w, py);
+    }
+    ctx.stroke();
+  }
+
+  // 将局部米制坐标投影到当前画布像素坐标
+  function xyToScreen(pt, w, h, view) {
+    return {
+      x: w / 2 + (pt.x - view.cx) * view.ppm,
+      y: h / 2 - (pt.y - view.cy) * view.ppm
+    };
+  }
+
+  // 在局部画布上绘制露头铁路轨道、30 m 核心区带、100 m 近轨带与地下短隧段
+  function drawRailwayOnCanvas(ctx, w, h, view) {
+    const exposedXY = [geo.westExposedLine, geo.exposedRailwayLine].map(line => line.map(physics.llToXY));
+    const tunnelXY = geo.tunnelExemptLine.map(physics.llToXY);
+
+    // 绘制露头段 100 m 近轨带与 30 m 核心区半透明走廊（采用精确像素线宽渲染，清晰醒目）
+    for (const line of exposedXY) {
+      if (line.length < 2) continue;
+      ctx.save();
+      ctx.lineCap = "butt";
+      ctx.lineJoin = "round";
+
+      // 100 m 近轨带双侧包络
+      ctx.beginPath();
+      line.forEach((p, idx) => {
+        const s = xyToScreen(p, w, h, view);
+        if (idx === 0) ctx.moveTo(s.x, s.y);
+        else ctx.lineTo(s.x, s.y);
+      });
+      ctx.strokeStyle = "rgba(255, 159, 67, 0.14)";
+      ctx.lineWidth = 200 * view.ppm;
+      ctx.stroke();
+
+      // 30 m 核心区双侧包络
+      ctx.strokeStyle = "rgba(255, 90, 103, 0.23)";
+      ctx.lineWidth = 60 * view.ppm;
+      ctx.stroke();
+
+      // 绘制 100 m 与 30 m 边界平行虚线，便于直观判读预测线何时越界
+      for (const [offsetM, col] of [[100, "rgba(255,159,67,0.72)"], [-100, "rgba(255,159,67,0.72)"], [30, "rgba(255,90,103,0.82)"], [-30, "rgba(255,90,103,0.82)"]]) {
+        ctx.beginPath();
+        for (let i = 0; i < line.length; i++) {
+          const a = line[Math.max(0, i - 1)];
+          const b = line[Math.min(line.length - 1, i + 1)];
+          const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+          const nx = -(b.y - a.y) / len;
+          const ny = (b.x - a.x) / len;
+          const s = xyToScreen({ x: line[i].x + nx * offsetM, y: line[i].y + ny * offsetM }, w, h, view);
+          if (i === 0) ctx.moveTo(s.x, s.y);
+          else ctx.lineTo(s.x, s.y);
+        }
+        ctx.setLineDash([5, 5]);
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
+
+      // 轨道中心线与轨枕
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      line.forEach((p, idx) => {
+        const s = xyToScreen(p, w, h, view);
+        if (idx === 0) ctx.moveTo(s.x, s.y);
+        else ctx.lineTo(s.x, s.y);
+      });
+      ctx.strokeStyle = "#1a242f";
+      ctx.lineWidth = Math.max(4, 4.2 * Math.min(1.6, view.ppm));
+      ctx.stroke();
+
+      ctx.setLineDash([2, 5]);
+      ctx.strokeStyle = "#e6eef7";
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 地下短隧豁免段（仅虚线表示，不画红橙带）
+    if (tunnelXY.length >= 2) {
+      ctx.save();
+      ctx.beginPath();
+      tunnelXY.forEach((p, idx) => {
+        const s = xyToScreen(p, w, h, view);
+        if (idx === 0) ctx.moveTo(s.x, s.y);
+        else ctx.lineTo(s.x, s.y);
+      });
+      ctx.setLineDash([6, 6]);
+      ctx.strokeStyle = "rgba(195, 212, 228, 0.78)";
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // 绘制多边形田块边界
+  function drawPolygonLL(ctx, coordsLL, w, h, view, strokeColor, fillColor, dashed = false) {
+    if (!Array.isArray(coordsLL) || coordsLL.length < 3) return;
+    ctx.save();
+    ctx.beginPath();
+    coordsLL.forEach((ll, idx) => {
+      const s = xyToScreen(physics.llToXY(ll), w, h, view);
+      if (idx === 0) ctx.moveTo(s.x, s.y);
+      else ctx.lineTo(s.x, s.y);
+    });
+    ctx.closePath();
+    if (fillColor) {
+      ctx.fillStyle = fillColor;
+      ctx.fill();
+    }
+    if (dashed) ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 绘制轨迹折线
+  function drawPathLL(ctx, pathLL, w, h, view, color, width = 2.5, dash = []) {
+    if (!Array.isArray(pathLL) || pathLL.length < 2) return;
+    ctx.save();
+    ctx.beginPath();
+    pathLL.forEach((ll, idx) => {
+      const s = xyToScreen(physics.llToXY(ll), w, h, view);
+      if (idx === 0) ctx.moveTo(s.x, s.y);
+      else ctx.lineTo(s.x, s.y);
+    });
+    ctx.setLineDash(dash);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // ===========================================================================
+  // 1. 创建「实时监测」左下联动 250 m 局部预测窗控制器
+  // ===========================================================================
+  function createCloseupView(canvas) {
+    let cameraMode = "overview"; // overview: 田块与铁路同屏 | follow: 跟随目标 | free: 用户拖拽自由视角
+    let zoomFactor = 1.0;
+    let freeCenterXY = null;
+    let latestFrame = null;
+    let lastTargetId = null;
+
+    // 鼠标滚轮缩放与拖拽平移支持
+    let dragging = false;
+    let dragLast = { x: 0, y: 0 };
+    let currentView = { cx: -1605, cy: -22, ppm: 1.35 };
+
+    canvas.addEventListener("wheel", e => {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 1.15 : 0.87;
+      zoomFactor = Math.max(0.45, Math.min(3.8, zoomFactor * delta));
+      render(latestFrame);
+    }, { passive: false });
+
+    canvas.addEventListener("mousedown", e => {
+      dragging = true;
+      dragLast = { x: e.clientX, y: e.clientY };
+      freeCenterXY = { cx: currentView.cx, cy: currentView.cy };
+      cameraMode = "free";
+      onModeChangedCallback?.(cameraMode);
+    });
+
+    window.addEventListener("mousemove", e => {
+      if (!dragging || !freeCenterXY) return;
+      const dx = e.clientX - dragLast.x;
+      const dy = e.clientY - dragLast.y;
+      dragLast = { x: e.clientX, y: e.clientY };
+      freeCenterXY.cx -= dx / currentView.ppm;
+      freeCenterXY.cy += dy / currentView.ppm;
+      render(latestFrame);
+    });
+
+    window.addEventListener("mouseup", () => {
+      dragging = false;
+    });
+
+    let onModeChangedCallback = null;
+
+    // 根据相机模式计算局部窗口中心米制坐标与像素比例尺 ppm
+    function computeCameraView(target, w, h) {
+      const obsXY = physics.llToXY(target.lastObservation.coord);
+      const exposedXY = [geo.westExposedLine, geo.exposedRailwayLine].map(l => l.map(physics.llToXY));
+      const railInfo = physics.nearestOnTrackDetailed(obsXY, exposedXY, false);
+
+      if (cameraMode === "free" && freeCenterXY) {
+        return {
+          cx: freeCenterXY.cx,
+          cy: freeCenterXY.cy,
+          ppm: 1.45 * zoomFactor,
+          railInfo,
+          obsXY
+        };
+      }
+
+      if (cameraMode === "follow") {
+        return {
+          cx: obsXY.x,
+          cy: obsXY.y,
+          ppm: 2.05 * zoomFactor,
+          railInfo,
+          obsXY
+        };
+      }
+
+      // 默认 overview（田块与铁路同屏）：自动包络当前飞机、未来 60s 预测线、作业田块与最近铁路投影点
+      const pts = [obsXY];
+      if (target.prediction?.pathLL) {
+        for (const ll of target.prediction.pathLL) pts.push(physics.llToXY(ll));
+      }
+      if (target.fieldCoords && railInfo.distance < 450) {
+        for (const ll of target.fieldCoords) pts.push(physics.llToXY(ll));
+      }
+      // 若距离铁轨 <= 550 m，将最近铁轨点纳入同屏包络，一眼看清“田块—无人机—预测轨迹—铁路”空间关系
+      if (railInfo.distance <= 550) {
+        pts.push(railInfo.point);
+      }
+      if (target.guideTargetLL && (target.risk?.rank >= 3 || target.disposition?.stage !== "idle")) {
+        pts.push(physics.llToXY(target.guideTargetLL));
+      }
+
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const p of pts) {
+        minX = Math.min(minX, p.x);
+        maxX = Math.max(maxX, p.x);
+        minY = Math.min(minY, p.y);
+        maxY = Math.max(maxY, p.y);
+      }
+      const spanX = Math.max(190, (maxX - minX) + 95);
+      const spanY = Math.max(145, (maxY - minY) + 85);
+      const basePpm = Math.min((w * 0.88) / spanX, (h * 0.84) / spanY);
+
+      return {
+        cx: (minX + maxX) / 2,
+        cy: (minY + maxY) / 2,
+        ppm: Math.max(0.42, Math.min(2.6, basePpm * zoomFactor)),
+        railInfo,
+        obsXY
+      };
+    }
+
+    function render(frame) {
+      latestFrame = frame;
+      const { ctx, w, h } = syncCanvasDpr(canvas);
+
+      if (!frame || !frame.targets || frame.targets.length === 0) {
+        ctx.fillStyle = "#081420";
+        ctx.fillRect(0, 0, w, h);
+        ctx.fillStyle = "#8ab0cf";
+        ctx.font = "13px sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText("当前走廊无在空目标 · 可通过底部「地图投放目标」注入新目标", w / 2, h / 2);
+        return;
+      }
+
+      const target = frame.targets.find(t => t.id === frame.selectedTargetId) || frame.targets[0];
+      if (target.id !== lastTargetId) {
+        lastTargetId = target.id;
+        if (cameraMode === "free") cameraMode = "overview";
+        zoomFactor = 1.0;
+      }
+
+      currentView = computeCameraView(target, w, h);
+      const view = currentView;
+
+      // 1. 绘制实景/离线卫星底板与米制网格
+      drawTerrainBaseplate(ctx, w, h, view, () => render(latestFrame));
+
+      // 2. 绘制地面露头铁路、30 m 核心区、100 m 近轨带
+      drawRailwayOnCanvas(ctx, w, h, view);
+
+      // 3. 绘制作业地块边界与安全退避点 H
+      if (target.fieldCoords) {
+        drawPolygonLL(ctx, target.fieldCoords, w, h, view, "rgba(88, 210, 255, 0.85)", "rgba(60, 200, 255, 0.11)", false);
+      }
+      if (target.guideTargetLL) {
+        const gs = xyToScreen(physics.llToXY(target.guideTargetLL), w, h, view);
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(gs.x, gs.y, 7, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(11, 45, 33, 0.92)";
+        ctx.fill();
+        ctx.strokeStyle = "#36d39e";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.fillStyle = "#6ff5c6";
+        ctx.font = "bold 10px sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("H", gs.x, gs.y + 0.5);
+        ctx.restore();
+      }
+
+      // 4. 绘制局部视口内的在途列车位置
+      for (const tr of frame.trains || []) {
+        if (tr.approaching) continue;
+        const ts = xyToScreen(tr.xy, w, h, view);
+        if (ts.x >= -60 && ts.x <= w + 60 && ts.y >= -60 && ts.y <= h + 60) {
+          ctx.save();
+          ctx.translate(ts.x, ts.y);
+          ctx.rotate(((tr.bearingDeg - 90) * Math.PI) / 180);
+          ctx.fillStyle = tr.inTunnel ? "rgba(180, 215, 240, 0.48)" : "#f2f8ff";
+          ctx.strokeStyle = "#3cc8ff";
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.roundRect(-20, -5, 40, 10, 4);
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+
+          ctx.save();
+          ctx.fillStyle = "#9ce5ff";
+          ctx.font = "bold 10.5px sans-serif";
+          ctx.textAlign = "center";
+          ctx.fillText(tr.code, ts.x, ts.y - 11);
+          ctx.restore();
+        }
+      }
+
+      // 5. 绘制四类关键航迹：变更前预测、劝离退避参考、实测历史航迹、最新 60s 滚动预测
+      if (target.previousPrediction?.pathLL?.length > 1) {
+        drawPathLL(ctx, target.previousPrediction.pathLL, w, h, view, "rgba(186, 156, 235, 0.80)", 2.0, [3, 5]);
+      }
+
+      if (target.risk?.rank >= 3 && target.prediction?.cooperative?.pathLL?.length > 1 && target.disposition?.stage !== "cleared") {
+        drawPathLL(ctx, target.prediction.cooperative.pathLL, w, h, view, "rgba(54, 211, 158, 0.82)", 2.2, [5, 5]);
+      }
+
+      if (target.observedTrail?.length > 1) {
+        drawPathLL(ctx, target.observedTrail, w, h, view, "#ffd54f", 2.8, []);
+      }
+
+      const forecastCol = target.risk?.rank >= 4 ? "#ff5a67" : target.risk?.rank === 3 ? "#ff9f43" : "#47dcff";
+      if (target.prediction?.pathLL?.length > 1) {
+        drawPathLL(ctx, target.prediction.pathLL, w, h, view, forecastCol, 2.8, [7, 5]);
+
+        // 绘制 +15s / +30s / +60s 预测时刻点位标签
+        for (const tick of target.prediction.tickMarkers || []) {
+          if (tick.offsetSec === 45) continue;
+          const ts = xyToScreen(physics.llToXY(tick.coord), w, h, view);
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(ts.x, ts.y, 3.4, 0, Math.PI * 2);
+          ctx.fillStyle = forecastCol;
+          ctx.fill();
+          ctx.fillStyle = "rgba(8, 18, 29, 0.85)";
+          ctx.fillRect(ts.x + 5, ts.y - 8, 30, 14);
+          ctx.fillStyle = "#eaf4ff";
+          ctx.font = "bold 10px sans-serif";
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+          ctx.fillText(tick.label, ts.x + 7, ts.y - 1);
+          ctx.restore();
+        }
+      }
+
+      // 6. 绘制选中无人机按比例机身与标识牌（机体与字母分离，绝不遮挡半块田）
+      const us = xyToScreen(view.obsXY, w, h, view);
+      if (target.signalLost && target.uncertaintyRadiusMeters > 0) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(us.x, us.y, target.uncertaintyRadiusMeters * view.ppm, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(255, 159, 67, 0.14)";
+        ctx.fill();
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = "#ff9f43";
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 绘制机身旋转十字臂与中心方位圆点
+      const bodyRadiusPx = Math.max(5.5, Math.min(13, ((geo.mapWidths[target.symbol] || 2.5) * view.ppm) * 1.8));
+      ctx.save();
+      ctx.translate(us.x, us.y);
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-bodyRadiusPx, -bodyRadiusPx);
+      ctx.lineTo(bodyRadiusPx, bodyRadiusPx);
+      ctx.moveTo(bodyRadiusPx, -bodyRadiusPx);
+      ctx.lineTo(-bodyRadiusPx, bodyRadiusPx);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, 5.2, 0, Math.PI * 2);
+      ctx.fillStyle = forecastCol;
+      ctx.fill();
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.restore();
+
+      // 独立偏移定位飞机编号小标牌
+      ctx.save();
+      const labelText = `${target.id} · ${Math.round(target.prediction?.currentDist ?? view.railInfo.distance)}m`;
+      ctx.font = "bold 11px sans-serif";
+      const tw = ctx.measureText(labelText).width + 12;
+      ctx.fillStyle = "rgba(8, 19, 31, 0.90)";
+      ctx.strokeStyle = forecastCol;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.roundRect(us.x + 11, us.y - 22, tw, 18, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#f4f9ff";
+      ctx.textBaseline = "middle";
+      ctx.fillText(labelText, us.x + 17, us.y - 13);
+      ctx.restore();
+
+      // 7. 若最近铁轨点移出局部画布视野，在画布边缘绘制“铁路方向与距离”指引胶囊及缩略方位框
+      const railScreen = xyToScreen(view.railInfo.point, w, h, view);
+      const railOffscreen = railScreen.x < 14 || railScreen.x > w - 14 || railScreen.y < 14 || railScreen.y > h - 14;
+      if (railOffscreen) {
+        const dx = railScreen.x - w / 2;
+        const dy = railScreen.y - h / 2;
+        const ang = Math.atan2(dy, dx);
+        const edgeX = Math.max(66, Math.min(w - 66, w / 2 + Math.cos(ang) * (w * 0.40)));
+        const edgeY = Math.max(24, Math.min(h - 24, h / 2 + Math.sin(ang) * (h * 0.38)));
+        ctx.save();
+        ctx.fillStyle = "rgba(12, 26, 40, 0.92)";
+        ctx.strokeStyle = "rgba(255, 159, 67, 0.75)";
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.roundRect(edgeX - 60, edgeY - 11, 120, 22, 11);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#ffd19a";
+        ctx.font = "bold 11px sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(`铁路方向 ${Math.round(view.railInfo.distance)} m`, edgeX, edgeY);
+        ctx.restore();
+      }
+
+      // 8. 右上角风向风速矢量罗盘 & 左下角米制比例尺
+      drawWindBadge(ctx, w - 12, 12, frame.wind);
+      drawScaleBar(ctx, 12, h - 12, view.ppm);
+    }
+
+    return {
+      render,
+      setCameraMode(mode) {
+        cameraMode = mode;
+        zoomFactor = 1.0;
+        freeCenterXY = null;
+        render(latestFrame);
+      },
+      getCameraMode: () => cameraMode,
+      onModeChange(fn) {
+        onModeChangedCallback = fn;
+      }
+    };
+  }
+
+  // 右上角紧凑风向箭头徽章
+  function drawWindBadge(ctx, rightX, topY, wind) {
+    if (!wind) return;
+    const boxW = 114;
+    const boxH = 26;
+    const x0 = rightX - boxW;
+    ctx.save();
+    ctx.fillStyle = "rgba(8, 18, 29, 0.86)";
+    ctx.strokeStyle = "rgba(88, 196, 246, 0.38)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(x0, topY, boxW, boxH, 6);
+    ctx.fill();
+    ctx.stroke();
+
+    // 风吹向小箭头（0° 正北向上，顺时针旋转）
+    const ax = x0 + 15;
+    const ay = topY + 13;
+    ctx.save();
+    ctx.translate(ax, ay);
+    ctx.rotate((wind.bearing * Math.PI) / 180);
+    ctx.strokeStyle = "#47dcff";
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(0, 6);
+    ctx.lineTo(0, -6);
+    ctx.lineTo(-3.2, -2);
+    ctx.moveTo(0, -6);
+    ctx.lineTo(3.2, -2);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.fillStyle = "#cfeaff";
+    ctx.font = "bold 11px sans-serif";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(`${wind.speed.toFixed(1)}m/s · ${wind.bearing}°`, x0 + 28, topY + 13.5);
+    ctx.restore();
+  }
+
+  // 左下角动态米制比例尺
+  function drawScaleBar(ctx, leftX, bottomY, ppm) {
+    const meters = ppm >= 1.8 ? 50 : ppm >= 0.85 ? 100 : 200;
+    const px = meters * ppm;
+    ctx.save();
+    ctx.strokeStyle = "#e4f0fb";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(leftX, bottomY - 5);
+    ctx.lineTo(leftX, bottomY);
+    ctx.lineTo(leftX + px, bottomY);
+    ctx.lineTo(leftX + px, bottomY - 5);
+    ctx.stroke();
+
+    ctx.fillStyle = "#dcebf8";
+    ctx.font = "10.5px sans-serif";
+    ctx.textAlign = "left";
+    ctx.fillText(`${meters} m`, leftX + 4, bottomY - 6);
+    ctx.restore();
+  }
+
+  // ===========================================================================
+  // 2. 右侧面板「未来 60 秒距轨距离预测趋势图」绘制函数
+  // ===========================================================================
+  function renderDistanceTrendChart(canvas, target) {
+    const { ctx, w, h } = syncCanvasDpr(canvas);
+    ctx.clearRect(0, 0, w, h);
+
+    if (!target || !target.prediction?.secSamples?.length) {
+      ctx.fillStyle = "#738da6";
+      ctx.font = "12px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("暂无目标预测数据", w / 2, h / 2);
+      return;
+    }
+
+    const pred = target.prediction;
+    const samples = pred.secSamples;
+    const coopSamples = pred.cooperative?.secSamples || [];
+    const prevSamples = target.previousPrediction?.secSamples || [];
+
+    const pad = { l: 36, r: 12, t: 10, b: 20 };
+    const cw = w - pad.l - pad.r;
+    const ch = h - pad.t - pad.b;
+
+    // 自适应纵轴最大距离（至少涵盖 160 m，使 100 m 与 30 m 风险线清晰可见）
+    let maxDist = 160;
+    for (const s of samples) maxDist = Math.max(maxDist, s.dist);
+    for (const s of coopSamples) maxDist = Math.max(maxDist, s.dist);
+    maxDist = Math.min(1100, Math.ceil((maxDist * 1.12) / 50) * 50);
+
+    const xOf = sec => pad.l + (sec / 60) * cw;
+    const yOf = dist => pad.t + ch - Math.max(0, Math.min(1, dist / maxDist)) * ch;
+
+    // 1. 绘制 100 m 近轨带与 30 m 核心区底色风险区
+    const y100 = yOf(100);
+    const y30 = yOf(30);
+    const y0 = yOf(0);
+    ctx.fillStyle = "rgba(255, 159, 67, 0.08)";
+    ctx.fillRect(pad.l, y100, cw, y30 - y100);
+    ctx.fillStyle = "rgba(255, 90, 103, 0.14)";
+    ctx.fillRect(pad.l, y30, cw, y0 - y30);
+
+    // 2. 绘制同露头段列车通过时间窗纵向高亮带
+    if (pred.trainWindow) {
+      const wx1 = xOf(pred.trainWindow.startOffset);
+      const wx2 = xOf(pred.trainWindow.endOffset);
+      ctx.fillStyle = "rgba(255, 159, 67, 0.22)";
+      ctx.fillRect(wx1, pad.t, Math.max(6, wx2 - wx1), ch);
+      ctx.fillStyle = "#ffc68a";
+      ctx.font = "10px sans-serif";
+      ctx.textAlign = "left";
+      ctx.fillText(`${pred.trainWindow.trainCode}`, Math.min(w - 42, wx1 + 2), pad.t + 10);
+    }
+
+    // 3. 绘制 100 m 与 30 m 水平阈值虚线及纵轴刻度
+    ctx.save();
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = "rgba(255, 159, 67, 0.72)";
+    ctx.beginPath();
+    ctx.moveTo(pad.l, y100);
+    ctx.lineTo(pad.l + cw, y100);
+    ctx.stroke();
+
+    ctx.strokeStyle = "rgba(255, 90, 103, 0.80)";
+    ctx.beginPath();
+    ctx.moveTo(pad.l, y30);
+    ctx.lineTo(pad.l + cw, y30);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.fillStyle = "#8aa5be";
+    ctx.font = "10px sans-serif";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    ctx.fillText(`${maxDist}m`, pad.l - 4, pad.t + 4);
+    if (100 < maxDist * 0.92) ctx.fillText("100m", pad.l - 4, y100);
+    if (30 < maxDist * 0.85 && y0 - y30 >= 11) ctx.fillText("30m", pad.l - 4, y30);
+
+    // 横轴时间刻度（0s / +15s / +30s / +45s / +60s）
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    for (const sec of [0, 15, 30, 45, 60]) {
+      const tx = xOf(sec);
+      ctx.fillText(sec === 0 ? "当前" : `+${sec}s`, tx, pad.t + ch + 5);
+    }
+
+    // 4. 绘制变更前预测曲线（紫色虚点线）
+    if (prevSamples.length > 1) {
+      ctx.save();
+      ctx.setLineDash([2, 4]);
+      ctx.strokeStyle = "rgba(186, 156, 235, 0.78)";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      prevSamples.forEach((s, i) => {
+        const px = xOf(s.offsetSec ?? s.sec ?? i);
+        const py = yOf(s.dist);
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 5. 绘制劝离退避参考距离曲线（绿色虚线，当存在近轨风险时清晰展示干预效果）
+    if (target.risk?.rank >= 3 && coopSamples.length > 1 && target.disposition?.stage !== "cleared") {
+      ctx.save();
+      ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = "#36d39e";
+      ctx.lineWidth = 1.9;
+      ctx.beginPath();
+      coopSamples.forEach((s, i) => {
+        const px = xOf(s.sec ?? i);
+        const py = yOf(s.dist);
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 6. 绘制当前最新 60 秒滚动预测主曲线
+    const lineCol = target.risk?.rank >= 4 ? "#ff5a67" : target.risk?.rank === 3 ? "#ff9f43" : "#3cc8ff";
+    ctx.save();
+    ctx.strokeStyle = lineCol;
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    samples.forEach((s, i) => {
+      const px = xOf(s.offsetSec);
+      const py = yOf(s.dist);
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    });
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // ===========================================================================
+  // 3. 「推演沙盘」二维轨迹 A/B 对比画布与双曲线趋势图渲染
+  // ===========================================================================
+  function renderSandboxComparison(mapCanvas, trendCanvas, snapshot, simA, simB, wind) {
+    // (A) 二维平面轨迹对照画布
+    const m = syncCanvasDpr(mapCanvas);
+    const pts = [physics.llToXY(snapshot.startCoord)];
+    for (const ll of simA.pathLL) pts.push(physics.llToXY(ll));
+    for (const ll of simB.pathLL) pts.push(physics.llToXY(ll));
+    if (snapshot.fieldCoords) {
+      for (const ll of snapshot.fieldCoords) pts.push(physics.llToXY(ll));
+    }
+    const exposedXY = [geo.westExposedLine, geo.exposedRailwayLine].map(l => l.map(physics.llToXY));
+    const railNear = physics.nearestOnTrackDetailed(pts[0], exposedXY, false);
+    if (railNear.distance <= 650) pts.push(railNear.point);
+
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const p of pts) {
+      minX = Math.min(minX, p.x);
+      maxX = Math.max(maxX, p.x);
+      minY = Math.min(minY, p.y);
+      maxY = Math.max(maxY, p.y);
+    }
+    const spanX = Math.max(210, maxX - minX + 110);
+    const spanY = Math.max(160, maxY - minY + 95);
+    const view = {
+      cx: (minX + maxX) / 2,
+      cy: (minY + maxY) / 2,
+      ppm: Math.max(0.38, Math.min(2.5, Math.min((m.w * 0.88) / spanX, (m.h * 0.84) / spanY)))
+    };
+
+    drawTerrainBaseplate(m.ctx, m.w, m.h, view, () => renderSandboxComparison(mapCanvas, trendCanvas, snapshot, simA, simB, wind));
+    drawRailwayOnCanvas(m.ctx, m.w, m.h, view);
+    if (snapshot.fieldCoords) {
+      drawPolygonLL(m.ctx, snapshot.fieldCoords, m.w, m.h, view, "rgba(88, 210, 255, 0.85)", "rgba(60, 200, 255, 0.12)");
+    }
+
+    // 方案 A（不干预继续原航线）与方案 B（按设定时延退往安全退避点）
+    const colA = simA.ttcRed !== null ? "#ff5a67" : simA.ttcNear !== null ? "#ff9f43" : "#47dcff";
+    drawPathLL(m.ctx, simA.pathLL, m.w, m.h, view, colA, 3.0, [7, 5]);
+    drawPathLL(m.ctx, simB.pathLL, m.w, m.h, view, "#36d39e", 3.0, [5, 4]);
+
+    // 起点与安全退避点 H
+    const startS = xyToScreen(physics.llToXY(snapshot.startCoord), m.w, m.h, view);
+    const guideS = xyToScreen(physics.llToXY(snapshot.guideTargetLL), m.w, m.h, view);
+
+    m.ctx.save();
+    m.ctx.beginPath();
+    m.ctx.arc(guideS.x, guideS.y, 7, 0, Math.PI * 2);
+    m.ctx.fillStyle = "#0b2c20";
+    m.ctx.fill();
+    m.ctx.strokeStyle = "#36d39e";
+    m.ctx.lineWidth = 2;
+    m.ctx.stroke();
+    m.ctx.fillStyle = "#7cf7c9";
+    m.ctx.font = "bold 10px sans-serif";
+    m.ctx.textAlign = "center";
+    m.ctx.textBaseline = "middle";
+    m.ctx.fillText("H", guideS.x, guideS.y + 0.5);
+
+    m.ctx.beginPath();
+    m.ctx.arc(startS.x, startS.y, 6, 0, Math.PI * 2);
+    m.ctx.fillStyle = "#ffd54f";
+    m.ctx.fill();
+    m.ctx.strokeStyle = "#ffffff";
+    m.ctx.lineWidth = 1.8;
+    m.ctx.stroke();
+    m.ctx.restore();
+
+    drawWindBadge(m.ctx, m.w - 14, 14, wind);
+    drawScaleBar(m.ctx, 14, m.h - 14, view.ppm);
+
+    // (B) 双曲线距轨距离对比图
+    const t = syncCanvasDpr(trendCanvas);
+    const pad = { l: 44, r: 16, t: 12, b: 22 };
+    const cw = t.w - pad.l - pad.r;
+    const ch = t.h - pad.t - pad.b;
+
+    let maxD = 180;
+    for (const s of simA.secSamples) maxD = Math.max(maxD, s.dist);
+    for (const s of simB.secSamples) maxD = Math.max(maxD, s.dist);
+    maxD = Math.min(1200, Math.ceil((maxD * 1.12) / 50) * 50);
+
+    const xOf = sec => pad.l + (sec / 60) * cw;
+    const yOf = d => pad.t + ch - Math.max(0, Math.min(1, d / maxD)) * ch;
+
+    t.ctx.fillStyle = "rgba(255, 159, 67, 0.08)";
+    t.ctx.fillRect(pad.l, yOf(100), cw, yOf(30) - yOf(100));
+    t.ctx.fillStyle = "rgba(255, 90, 103, 0.14)";
+    t.ctx.fillRect(pad.l, yOf(30), cw, yOf(0) - yOf(30));
+
+    t.ctx.save();
+    t.ctx.setLineDash([4, 4]);
+    t.ctx.strokeStyle = "rgba(255, 159, 67, 0.75)";
+    t.ctx.beginPath();
+    t.ctx.moveTo(pad.l, yOf(100));
+    t.ctx.lineTo(pad.l + cw, yOf(100));
+    t.ctx.stroke();
+
+    t.ctx.strokeStyle = "rgba(255, 90, 103, 0.80)";
+    t.ctx.beginPath();
+    t.ctx.moveTo(pad.l, yOf(30));
+    t.ctx.lineTo(pad.l + cw, yOf(30));
+    t.ctx.stroke();
+    t.ctx.restore();
+
+    t.ctx.fillStyle = "#8aa5be";
+    t.ctx.font = "11px sans-serif";
+    t.ctx.textAlign = "right";
+    t.ctx.textBaseline = "middle";
+    t.ctx.fillText(`${maxD}m`, pad.l - 6, pad.t + 4);
+    if (100 < maxD * 0.92) t.ctx.fillText("100m", pad.l - 6, yOf(100));
+    if (30 < maxD * 0.86) t.ctx.fillText("30m", pad.l - 6, yOf(30));
+
+    t.ctx.textAlign = "center";
+    t.ctx.textBaseline = "top";
+    for (const sec of [0, 15, 30, 45, 60]) {
+      t.ctx.fillText(sec === 0 ? "0s" : `+${sec}s`, xOf(sec), pad.t + ch + 5);
+    }
+
+    // 方案 A 曲线
+    t.ctx.save();
+    t.ctx.strokeStyle = colA;
+    t.ctx.lineWidth = 2.5;
+    t.ctx.beginPath();
+    simA.secSamples.forEach((s, i) => {
+      const px = xOf(s.sec);
+      const py = yOf(s.dist);
+      if (i === 0) t.ctx.moveTo(px, py);
+      else t.ctx.lineTo(px, py);
+    });
+    t.ctx.stroke();
+
+    // 方案 B 曲线
+    t.ctx.setLineDash([6, 4]);
+    t.ctx.strokeStyle = "#36d39e";
+    t.ctx.lineWidth = 2.5;
+    t.ctx.beginPath();
+    simB.secSamples.forEach((s, i) => {
+      const px = xOf(s.sec);
+      const py = yOf(s.dist);
+      if (i === 0) t.ctx.moveTo(px, py);
+      else t.ctx.lineTo(px, py);
+    });
+    t.ctx.stroke();
+    t.ctx.restore();
+  }
+
+  return {
+    createCloseupView,
+    renderDistanceTrendChart,
+    renderSandboxComparison
+  };
+})();
