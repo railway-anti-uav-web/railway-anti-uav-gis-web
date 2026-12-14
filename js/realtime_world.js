@@ -33,6 +33,8 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
   const BASE_CLOCK_SEC = 8 * 3600 + 15 * 60;
 
   // 连续世界核心运行状态
+  // 场景重置后同名飞机也有不同的架次编号。
+  let flightSerial = 0;
   const state = {
     worldSec: 0,
     subStepCount: 0,
@@ -298,6 +300,7 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
     );
 
     return {
+      flightId: ++flightSerial,
       id: tpl.id,
       symbol: tpl.symbol || "sprayer",
       modelName: tpl.modelName || "多旋翼无人机",
@@ -413,6 +416,7 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
     state.reviewMode = false;
     state.reviewSec = null;
     state.events = [];
+    state.fieldNote = null;
     state.snapshots = [];
     state.targets.clear();
     state.nextCustomTargetIndex = 0;
@@ -433,7 +437,7 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
         if (tpl) state.targets.set(id, createTargetEntity(tpl));
       }
       state.selectedTargetId = "B";
-      logEvent("scene", "进入平风常态值守", "风速 3.2 m/s（175° 正南），3 架报备农机常态作业中", null, "info");
+      logEvent("scene", "进入平风常态值守", "风速 3.2 m/s（175° 正南），3 架报备无人机常态作业中", null, "info");
     } else if (scenarioKey === "busy") {
       state.wind = { speed: 6.6, bearing: 204, source: "走廊气象站实时接入", updatedAtSec: 0 };
       for (const tpl of geo.aircraftTemplates) {
@@ -441,16 +445,7 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
       }
       // 农忙多机场景下，2-31 李强机与 3-23 王建国机同时在空作业
       spawnPlanFlight("P-20261212-04", { silentLog: true, customId: "E", battery: 48, payload: 14 });
-      spawnCandidateFieldTarget("3-23", {
-        customId: "F",
-        pilotName: "王建国",
-        title: "夏家塆临线植保",
-        registered: true,
-        planCode: "#P-05",
-        battery: 56,
-        payload: 12,
-        silentLog: true
-      });
+      spawnPlanFlight("P-20261212-05", { silentLog: true, customId: "F", battery: 56, payload: 12 });
       state.selectedTargetId = "B";
       logEvent("scene", "切换至农忙多机并发监测", "当前在空 6 架目标，山口风速 6.6 m/s（吹向 204° 西南）", "B", "warn");
     } else if (scenarioKey === "clean") {
@@ -458,7 +453,7 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
       state.selectedTargetId = null;
       logEvent("scene", "进入净空手投监测模式", "当前走廊无预设无人机，可在地图任意位置点击投放外部目标", null, "info");
     } else {
-      // 默认：gust 山口阵风监测（4 机在空，B 机低电重载遇 6.8 m/s 南西风，滚动预测与 G1742 产生近轨冲突）
+      // 默认：gust 山口阵风监测（4 机在空，B 机低电重载遇 6.8 m/s 南西风，是否入带由当前航迹复算）
       state.scenarioKey = "gust";
       state.wind = {
         speed: geo.defaultWindSpeed || 6.8,
@@ -473,6 +468,14 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
       logEvent("scene", "走廊实时监测已启动", "山口风速 6.8 m/s（吹向 206° 西南），在空探测 4 架，列车 G1742 即将进段", "B", "warn");
     }
 
+    // 按已生成的模拟架次核对台账，清空场景不允许残留在飞关联。
+    for (const plan of state.plans) {
+      const t = [...state.targets.values()].find(t=>t.planCode===plan.shortCode);
+      plan.linkedTargetId = t?.id ?? null;
+      if (t) plan.status = "作业中";
+      else if (plan.status === "作业中") plan.status = "待飞";
+    }
+    refreshPlanWind();
     // 执行首轮滚动 60 秒预测与风险分级排序，并压入 T=0 快照
     repredictAll(null);
     recordHistorySnapshot();
@@ -520,12 +523,11 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
   // 分配动态投放目标编号（E、F、G、H...）
   function allocateCustomTargetId() {
     const letters = "EFGHIJKLMNOPQRSTUVWXYZ";
-    while (state.nextCustomTargetIndex < 100) {
+    for (;;) {
       const idx = state.nextCustomTargetIndex++;
-      const candidate = idx < letters.length ? letters[idx] : `U${idx - letters.length + 1}`;
+      const candidate = idx < letters.length ? letters[idx] : "U" + (idx - letters.length + 1);
       if (!state.targets.has(candidate)) return candidate;
     }
-    return `U${Date.now() % 1000}`;
   }
 
   // 在地图任意点击坐标动态投放一架外部探测无人机，立即纳入连续监测与 60 秒预测
@@ -661,8 +663,11 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
     if (entity) {
       plan.linkedTargetId = entity.id;
       plan.status = "作业中";
-      repredictAll(null);
-      notifyListeners();
+      // 场景加载期间等所有目标就绪再统一发布，避免一瞬间看到半套台账。
+      if (!opts.silentLog) {
+        state.selectedTargetId = entity.id;
+        repredictAll(null);
+      }
     }
     return entity;
   }
@@ -1298,7 +1303,7 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
       levelKey = "watch";
       levelText = "关注";
       rank = 2;
-      reasons.push(`顶风抗风补偿达空速上限（${pred.cap} m/s），正以 ${pred.closingRateMps} m/s 向铁路侧漂移`);
+      reasons.push(`预测抗风补偿达空速上限（${pred.cap} m/s），正以 ${pred.closingRateMps} m/s 向铁路侧漂移`);
     } else if (disp.stage !== "idle" && disp.stage !== "cleared") {
       levelKey = "watch";
       levelText = "关注";
@@ -1313,7 +1318,7 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
 
     // 补充物理与列车辅助解释因子
     if (pred.saturated && rank >= 3) {
-      reasons.push(`风速 ${state.wind.speed.toFixed(1)} m/s 下机体可用空速上限 ${pred.cap} m/s，继续原航向将持续顺风南漂`);
+      reasons.push(`风速 ${state.wind.speed.toFixed(1)} m/s 下机体可用空速上限 ${pred.cap} m/s，模型预测存在抗风补偿饱和`);
     }
     if (pred.trainWindow && !pred.trainConflict && rank >= 2) {
       reasons.push(`+${pred.trainWindow.startOffset}s 至 +${pred.trainWindow.endOffset}s ${pred.trainWindow.trainCode} 次列车将经过${pred.trainWindow.sectionName}`);
@@ -1446,7 +1451,7 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
         }
         return "风险已解除（即时降级完成）";
       default:
-        return disp.railDutyNotified ? "列车限速协同中 · 持续盯防" : "0级常态监测";
+        return disp.railDutyNotified ? "列车限速协同中 · 持续盯防" : "未发起处置";
     }
   }
 
@@ -1585,6 +1590,7 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
             tr.payload = Math.min(18, target.params.ratedPayload * 0.6);
           }
           tr.mode = "working";
+          restartFlight(target);
           target.observedTrail = [resetLL.slice()];
           logEvent(
             "relaunch",
@@ -1600,6 +1606,7 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
         tr.groundSpeed = 0;
         tr.saturated = false;
         if (tr.holdTimerSec <= 0) {
+          restartFlight(target);
           // 若是强风下低电失控触发的田头回收，默认恢复原设定或满电往返作业状态
           if (tr.resetToInitialLowBat) {
             tr.battery = 21;
@@ -1875,6 +1882,13 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
   }
 
   // 外部输入 1：实时更新环境风速与风吹向（立即触发全队列滚动 60 秒重预测并保留变更前预测曲线对比）
+  // 风况仅改变待飞提示，不覆盖已确认的改期或在飞事实。
+  function refreshPlanWind() {
+    for (const plan of state.plans) {
+      if (plan.status.startsWith("待飞")) plan.status = state.wind.speed > plan.windLimit ? "待飞 · 强风预警" : "待飞";
+    }
+  }
+
   function setWind({ speed, bearing, source = "外部风场参数更新" }) {
     const nextSpeed = speed !== undefined ? Math.max(0, Math.min(18, +speed)) : state.wind.speed;
     const nextBearing = bearing !== undefined ? ((Math.round(+bearing) % 360) + 360) % 360 : state.wind.bearing;
@@ -1887,6 +1901,7 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
       updatedAtSec: state.worldSec
     };
 
+    refreshPlanWind();
     repredictAll(reason);
     logEvent(
       "wind",
@@ -2158,6 +2173,7 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
     const target = state.targets.get(targetId);
     if (!target) return false;
     const tr = target.truth;
+    restartFlight(target);
     if (tr.battery !== null) tr.battery = 88;
     if (tr.payload !== null && target.symbol === "sprayer") tr.payload = 16.0;
     tr.mode = "working";
@@ -2211,7 +2227,8 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
 
   // 在「作业计划」页新增一条报备作业计划，并可选择立即升空进入「实时监测」（统一使用两位数编号如 #P-06、#P-10）
   function addFlightPlan({ fieldCode, pilotName, phone, uavModel, symbol = "sprayer", timeWindow = "09:00–10:30", windLimit = 6.5, launchNow = true }) {
-    const field = fieldByCode.get(fieldCode) || { code: fieldCode, name: `地块 ${fieldCode}` };
+    const field = fieldByCode.get(fieldCode);
+    if (state.reviewMode || !field) return null;
     const idx = state.plans.length + 1;
     const numStr = String(idx).padStart(2, "0");
     const plan = {
@@ -2225,32 +2242,47 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
       symbol,
       timeWindow,
       windLimit: +windLimit || 6.5,
-      status: launchNow ? "作业中" : (state.wind.speed > windLimit ? "待飞 · 强风预警" : "待飞"),
+      status: "待飞",
       linkedTargetId: null,
       note: `按地块 ${field.code} 边界备案作业`
     };
     state.plans.unshift(plan);
     logEvent("plan", `新增作业计划 ${plan.shortCode}`, `${plan.pilotName} 申报在 ${plan.fieldCode} ${plan.fieldName} 作业`, null, "info");
-    if (launchNow) {
-      const entity = spawnPlanFlight(plan.planId);
-      if (entity) state.selectedTargetId = entity.id;
-    } else {
-      notifyListeners();
-    }
+    if (launchNow) spawnPlanFlight(plan.planId);
+    refreshPlanWind();
+    recordHistorySnapshot(true);
+    notifyListeners();
     return plan;
   }
 
-  // 在「作业计划」页对临线高风风险计划发送飞前改期建议并确认改期（同步撤回在飞或待飞风险）
-  function rescheduleFlightPlan(planId, newWindow = "16:30–18:00") {
-    const plan = state.plans.find(p => p.planId === planId);
-    if (!plan) return false;
-    plan.status = "已改期";
-    plan.timeWindow = newWindow;
-    plan.note = `飞手已确认改期至 ${newWindow} 低风时段作业`;
-    if (plan.linkedTargetId && state.targets.has(plan.linkedTargetId)) {
-      triggerPilotTurnAway(plan.linkedTargetId);
+  // 待飞计划分开记录发出建议和飞手回执。在飞目标只能查看监测状态。
+  function requestReschedule(planId, start, end) {
+    const plan = state.plans.find(p=>p.planId===planId);
+    const valid = time => /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
+    if (state.reviewMode || !plan?.status.startsWith("待飞") || plan.linkedTargetId ||
+        plan.pendingWindow || !valid(start) || !valid(end) || start >= end) return false;
+    const proposed = start + "–" + end;
+    if (proposed === plan.timeWindow || start <= formatClock().slice(0,5)) return false;
+    plan.pendingWindow = proposed;
+    logEvent("plan", plan.shortCode + " 已发送改期建议", "拟改至 " + proposed + "，等待模拟回执，原计划保留");
+    recordHistorySnapshot(true);
+    notifyListeners();
+    return true;
+  }
+
+  // 只有模拟确认才能改时段，没有未来气象数据时不声称新时段低风。
+  function resolveReschedule(planId, accepted) {
+    const plan = state.plans.find(p=>p.planId===planId);
+    if (state.reviewMode || typeof accepted !== "boolean" || !plan?.pendingWindow || plan.linkedTargetId) return false;
+    const expired = plan.pendingWindow.slice(0,5) <= formatClock().slice(0,5);
+    if (accepted && !expired) {
+      plan.timeWindow = plan.pendingWindow;
+      plan.status = "已改期";
+      plan.note = "模拟飞手已确认，待复核时段风况";
     }
-    logEvent("plan", `计划 ${plan.shortCode} 已确认飞前改期`, `${plan.pilotName}（${plan.fieldCode} ${plan.fieldName}）调整至 ${newWindow}`, plan.linkedTargetId, "ok");
+    delete plan.pendingWindow;
+    logEvent("plan", plan.shortCode + (expired ? " 建议已过期" : accepted ? " 已确认改期" : " 未接受改期"), "计划时段 " + plan.timeWindow);
+    recordHistorySnapshot(true);
     notifyListeners();
     return true;
   }
@@ -2335,30 +2367,38 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
   }
 
   // 克隆当前选中目标与环境风场快照，供「推演沙盘」页在不干扰实时监测的前提下做 A/B 变量对照
-  function cloneSnapshotForSandbox(targetId = state.selectedTargetId) {
-    const target = state.targets.get(targetId) || getRankedTargets()[0];
-    if (!target) {
-      return {
-        sourceClock: formatClock(),
-        windSpeed: state.wind.speed,
-        windBearing: state.wind.bearing,
-        fieldCode: "2-43",
-        targetId: "B",
-        title: "大杨家坳西植保",
-        registered: true,
-        battery: 21,
-        payload: 18,
-        pilotDelaySec: 6,
-        baseSpeed: 9,
-        ratedPayload: 30,
-        desiredSpeed: 3.0,
-        exitDesiredSpeed: 4.6,
-        startCoord: [31.269938, 115.191345],
-        waypointsLL: [[31.27085, 115.19205]],
-        guideTargetLL: [31.27018, 115.19045],
-        trainWindow: [12, 32]
-      };
+  // 换电复飞要重新编号，历史快照仍保留上个架次的对照。
+  function restartFlight(target) {
+    target.flightId = ++flightSerial;
+    target.sandboxNote = null;
+    target.previousPrediction = null;
+  }
+
+  // 只带回对照记录，不能修改在飞状态、环境或发出任何执行指令。
+  function attachSandboxNote(note) {
+    // 独立田块保存为地图标注。即使该田恰有在飞任务，也不绑定给任何飞机。
+    if (note.kind === "field") {
+      if (state.reviewMode || !fieldByCode.has(note.fieldCode) || note.flightId || note.targetId) return false;
+      state.fieldNote = note;
+      logEvent("comparison", note.fieldCode + " · 田块试算", "已带回独立对照，未创建在飞目标");
+      recordHistorySnapshot(true);
+      notifyListeners();
+      return true;
     }
+    const t = state.targets.get(note.targetId);
+    if (state.reviewMode || !t || t.signalLost || t.flightId !== note.flightId ||
+        ["controlled_landed","forced_landed","resupply"].includes(t.truth.mode)) return false;
+    t.sandboxNote = { ...note };
+    state.selectedTargetId = t.id;
+    logEvent("comparison", t.id + " · 收到沙盘对照", note.sourceClock + " 的试算已附到本架次，原始模拟状态保持不变", t.id);
+    recordHistorySnapshot(true);
+    notifyListeners();
+    return true;
+  }
+
+  function cloneSnapshotForSandbox(targetId = state.selectedTargetId) {
+    const target = state.targets.get(targetId);
+    if (!target || state.reviewMode || target.signalLost || ["controlled_landed","forced_landed","resupply"].includes(target.truth.mode)) return null;
     const obs = target.lastObservation;
     const effBattery = obs.battery !== null ? obs.battery : target.truth.assumedBattery;
     const effPayload = obs.payload !== null ? obs.payload : target.truth.assumedPayload;
@@ -2367,8 +2407,10 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
       : null;
 
     return {
+      flightId: target.flightId,
       sourceClock: formatClock(obs.sec),
       sourceSec: obs.sec,
+      sourceTrain: JSON.stringify(target.prediction?.trainWindow ?? null),
       windSpeed: state.wind.speed,
       windBearing: state.wind.bearing,
       fieldCode: target.fieldCode,
@@ -2401,6 +2443,8 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
     const trains = getTrainsAt(state.worldSec);
     const targetsData = ranked.map(t => ({
       id: t.id,
+      flightId: t.flightId,
+      sandboxNote: t.sandboxNote ? { ...t.sandboxNote } : null,
       symbol: t.symbol,
       modelName: t.modelName,
       title: t.title,
@@ -2465,6 +2509,7 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
       },
       trains,
       targets: targetsData,
+      fieldNote: state.fieldNote,
       selectedTargetId: state.selectedTargetId,
       recommendedTargetId: state.recommendedTargetId,
       plans: state.plans.map(p => ({ ...p })),
@@ -2568,10 +2613,12 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
     toggleTargetSignal,
     resumeTargetWork,
     addFlightPlan,
-    rescheduleFlightPlan,
+    requestReschedule,
+    resolveReschedule,
     seekHistorySnapshot,
     exitReviewToLive,
     cloneSnapshotForSandbox,
+    attachSandboxNote,
     computeFieldTrainWindow,
     getExposedSectionsXY: () => exposedSectionsXY,
     getFieldByCode: code => fieldByCode.get(code) || null

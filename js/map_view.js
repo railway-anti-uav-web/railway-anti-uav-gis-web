@@ -583,6 +583,24 @@ window.createCorridorMap = function createCorridorMap(options = {}) {
     }
   }
 
+  // 沙盘试算用独立图层，刷新模拟观测时不会被清除，也不会创建目标。
+  const trialLayers = L.featureGroup().addTo(map);
+  function showSandboxOverlay(note, focus = false) {
+    trialLayers.clearLayers();
+    if (!note) return;
+    const field = candidateFields.find(f=>f.code===note.fieldCode);
+    const style = {interactive:false,weight:2.5};
+    if (field) L.polygon(field.coords,{...style,color:"#c8abff",fillOpacity:0.09}).addTo(trialLayers);
+    L.polyline(note.routeA,{...style,color:"#ffbe66",dashArray:"9 6",weight:4}).addTo(trialLayers);
+    L.polyline(note.routeB,{...style,color:"#77edda",dashArray:"3 6",weight:3}).addTo(trialLayers);
+    if (focus) {
+      const width = map.getSize().x;
+      map.stop();
+      map.fitBounds(trialLayers.getBounds(),{animate:false,maxZoom:18,
+        paddingTopLeft:[Math.min(408,width*0.4),160],paddingBottomRight:[70,85]});
+    }
+  }
+
   // 独立图层开关接口
   function setLayerVisible(layerKey, visible) {
     const grp = layerGroups[layerKey];
@@ -627,6 +645,7 @@ window.createCorridorMap = function createCorridorMap(options = {}) {
   return {
     map,
     renderFrame,
+    showSandboxOverlay,
     setLayerVisible,
     setBaseTileMode,
     setInteractionMode,

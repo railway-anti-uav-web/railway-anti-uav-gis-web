@@ -15,7 +15,7 @@
         <span class="brand-dot" aria-hidden="true"></span>
         <div class="brand-titles">
           <strong class="brand-name">铁路低空安全监测与预测系统</strong>
-          <span class="brand-section">合武线 · 三河站—大杨家坳段</span>
+          <span class="brand-section">合武线 · 三河站—大杨家坳段 · 模拟演练</span>
         </div>
       </div>
 
@@ -118,9 +118,16 @@
             <span class="hud-label">走廊列车</span>
             <strong class="hud-val" id="hudTrainText">G1742 即将进段</strong>
           </div>
+          <button type="button" id="showTrial" class="btn-hud-reset" hidden>沙盘对照</button>
           <button type="button" class="btn-hud-reset" id="btnResetCorridorView" title="回到三河站—大杨家坳走廊全景">走廊全景</button>
         </div>
 
+        <!-- 只读沙盘结果，图层与活动队列分离。 -->
+        <aside id="trialOverlay" hidden>
+          <header><strong id="trialTitle"></strong><button type="button" id="hideTrial" class="btn-xs btn-subtle">收起</button></header>
+          <div id="trialCaption"></div>
+          <div id="trialValues"></div>
+        </aside>
         <!-- 左下联动局部预测窗（~260 m 尺度，清晰呈现已飞轨迹、变更前预测与最新 60s 预测） -->
         <section class="closeup-card" id="closeupCard" aria-label="目标近景与60秒轨迹预测">
           <header class="closeup-header">
@@ -138,7 +145,7 @@
             <canvas id="closeupCanvas" width="520" height="320"></canvas>
           </div>
           <footer class="closeup-legend">
-            <span class="leg-item"><i class="leg-line leg-observed"></i>实测航迹</span>
+            <span class="leg-item"><i class="leg-line leg-observed"></i>模拟航迹</span>
             <span class="leg-item"><i class="leg-line leg-forecast"></i>最新 60s 预测</span>
             <span class="leg-item"><i class="leg-line leg-prev"></i>变更前预测</span>
             <span class="leg-item"><i class="leg-line leg-coop"></i>劝离退避参考</span>
@@ -266,6 +273,7 @@
             <button type="button" class="btn-subtle btn-xs" id="btnSendToSandbox" title="提取当前时刻快照进入推演沙盘对比">转入沙盘</button>
           </header>
 
+          <div id="liveComparison" class="comparison-note" hidden></div>
           <!-- 五项核心定量问答 -->
           <div class="metrics-grid">
             <div class="metric-box">
@@ -305,13 +313,13 @@
         </section>
 
         <!-- 3. 分级响应、多手段预演比选与四步核销 -->
-        <section class="panel-card">
+        <section class="panel-card" id="responseCard">
           <header class="card-header">
             <div class="tier-header-group">
-              <strong>分级响应与手段预演</strong>
+              <strong>响应建议</strong>
               <span class="tier-badge" id="responseTierBadge">三级响应</span>
             </div>
-            <span class="verify-status-pill" id="verifyStatusPill">0级常态监测</span>
+            <span class="verify-status-pill" id="verifyStatusPill">未发起处置</span>
           </header>
           <ul class="reason-list" id="riskReasonList"></ul>
 
@@ -369,6 +377,7 @@
                 </select>
                 <select id="sandboxFieldSelect" aria-label="选择候选田块"></select>
               </div>
+              <label class="route-toggle"><input type="checkbox" id="showWorkRoute" />显示作业航线 <span id="routeHint">选田后查看</span></label>
             </div>
           </section>
 
@@ -381,9 +390,9 @@
             <div class="form-group" style="margin-bottom:8px;">
               <label for="sbMethodSelect">方案 B 拟采用的柔性驱离手段</label>
               <select id="sbMethodSelect" class="sb-method-select">
-                <option value="sms_voice">一级 · 短信/电话预警劝离（飞手飞往退避点）</option>
+                <option value="sms_voice" selected>一级 · 短信/电话预警劝离（飞手飞往退避点）</option>
                 <option value="acoustic">一级 · 定向声学驱离（≤500m 无电磁污染）</option>
-                <option value="gps_spoof" selected>二级 · GPS 导航欺骗（诱导原地受控降落）</option>
+                <option value="gps_spoof">二级 · GPS 导航欺骗（诱导原地受控降落）</option>
                 <option value="em_directional">二级 · 定向电磁干扰（压制链路触发原路返航）</option>
                 <option value="companion_uav">二级 · 防御无人机伴飞引导</option>
                 <option value="laser_dazzle">三级 · 低功率激光眩目 + 全频段迫降</option>
@@ -393,7 +402,7 @@
 
             <div class="slider-row">
               <span>推演风速</span>
-              <input type="range" id="sbWindSpeed" min="0" max="15" step="0.2" value="6.8" />
+              <input type="range" id="sbWindSpeed" min="0" max="18" step="0.1" value="6.8" />
               <span id="sbWindSpeedVal">6.8 m/s</span>
             </div>
             <div class="slider-row">
@@ -403,26 +412,27 @@
             </div>
             <div class="slider-row">
               <span>起始电量</span>
-              <input type="range" id="sbBattery" min="10" max="100" step="1" value="21" />
+              <input type="range" id="sbBattery" min="0" max="100" step="1" value="21" />
               <span id="sbBatteryVal">21%</span>
             </div>
             <div class="slider-row">
               <span>挂载重量</span>
-              <input type="range" id="sbPayload" min="0" max="30" step="0.5" value="18" />
+              <input type="range" id="sbPayload" min="0" max="50" step="0.1" value="18" />
               <span id="sbPayloadVal">18.0 kg</span>
             </div>
             <div class="slider-row">
               <span>响应时延</span>
-              <input type="range" id="sbDelaySec" min="2" max="25" step="1" value="6" />
+              <input type="range" id="sbDelaySec" min="0" max="25" step="0.1" value="6" />
               <span id="sbDelaySecVal">6 秒</span>
             </div>
           </section>
 
           <section class="panel-card">
             <header class="card-header">
-              <strong>60 秒反事实对照结论</strong>
-              <button type="button" class="btn-primary btn-xs" id="btnApplySandboxToLive">应用方案B至现场目标</button>
+              <strong>60 秒试算对照</strong>
+              <button type="button" class="btn-primary btn-xs" id="btnApplySandboxToLive">带回监测对照</button>
             </header>
+            <div id="handoffHint" class="handoff-hint"></div>
             <div class="sb-verdict-box" id="sbVerdictBox"></div>
             <table class="sb-compare-table">
               <thead>
@@ -442,9 +452,9 @@
           <div class="panel-card sandbox-canvas-card">
             <header class="card-header">
               <strong id="sbStageTitle">二维轨迹反事实对照图（未来 60 秒）</strong>
-              <div class="closeup-legend">
+              <div class="closeup-legend" id="trialLegend">
                 <span class="leg-item"><i class="leg-line leg-forecast"></i>方案 A：不干预继续原航线</span>
-                <span class="leg-item"><i class="leg-line leg-coop"></i>方案 B：响应后转向安全退避点</span>
+                <span class="leg-item"><i class="leg-line leg-coop"></i>方案 B：模拟响应后</span>
               </div>
             </header>
             <div class="sb-canvas-wrap">
@@ -573,6 +583,17 @@
   </div>
 
   <!-- 核心依赖与模块化业务脚本 -->
+  <!-- 改期只写入本轮模拟台账，不向外部发送消息。 -->
+  <dialog id="shiftDialog" class="shift-dialog">
+    <form id="shiftForm">
+      <strong id="shiftTitle">建议改期</strong>
+      <label>开始 <input id="shiftFrom" type="time" required></label>
+      <label>结束 <input id="shiftTo" type="time" required></label>
+      <div class="muted-hint" id="shiftError" role="status"></div>
+      <button type="button" id="shiftCancel" class="btn-subtle">取消</button>
+      <button class="btn-primary" type="submit">发送模拟建议</button>
+    </form>
+  </dialog>
   <script src="./vendor/leaflet.js"></script>
   <!-- 本机有离线瓦片时加载索引，克隆后可直接使用参考图。 -->
   <script src="./offline_map/catalog.js" onerror="window.RAILWAY_TDT_OFFLINE = null"></script>

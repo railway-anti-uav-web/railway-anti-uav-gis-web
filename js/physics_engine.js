@@ -182,37 +182,53 @@ window.PhysicsEngine = (function () {
   function buildFieldWorkRoute(coords, sectionsXY) {
     if (!Array.isArray(coords) || coords.length < 3) return null;
     const pts = coords.map(llToXY);
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    let sumX = 0, sumY = 0;
-    for (const p of pts) {
-      minX = Math.min(minX, p.x);
-      maxX = Math.max(maxX, p.x);
-      minY = Math.min(minY, p.y);
-      maxY = Math.max(maxY, p.y);
-      sumX += p.x;
-      sumY += p.y;
+    let best = null;
+    // 旋转田界，找出田内可完成两趟平行作业及转弯的矩形，避免外接框跨到邻田。
+    for (let angle = 0; angle < Math.PI; angle += Math.PI / 12) {
+      const c = Math.cos(angle), s = Math.sin(angle);
+      const poly = pts.map(p => ({ x:p.x*c + p.y*s, y:p.y*c - p.x*s }));
+      const ys = poly.map(p => p.y);
+      const bottom = Math.min(...ys), height = Math.max(...ys) - bottom;
+      if (height < 0.1) continue;
+      // 按交点奇偶配对，凹形地块同一高度可能有多个可用区间。
+      function spans(y) {
+        const cuts = [];
+        poly.forEach((a,i) => {
+          const b = poly[(i+1)%poly.length];
+          if ((a.y > y) !== (b.y > y)) cuts.push(a.x+(b.x-a.x)*(y-a.y)/(b.y-a.y));
+        });
+        cuts.sort((a,b)=>a-b);
+        const segments = [];
+        for(let i=1; i<cuts.length; i+=2) segments.push([cuts[i-1],cuts[i]]);
+        return segments;
+      }
+      for (let i=1; i<10; i++) {
+        const y0 = bottom + height*i/11;
+        let common = spans(y0), last = y0;
+        for (let j=i+1; j<=10 && common.length; j++) {
+          const y1 = bottom + height*j/11;
+          // 逐层求交，额外检查顶点两侧，防止连接航段穿越田界凹口。
+          const levels = [y1, ...ys.filter(y=>y>=last && y<=y1).flatMap(y=>[y-1e-6,y+1e-6])];
+          for (const y of levels) {
+            const intervals = spans(y);
+            common = common.flatMap(([l,r])=>intervals.map(([a,b])=>[Math.max(l,a),Math.min(r,b)]))
+              .filter(([l,r])=>r-l>0.1);
+          }
+          last=y1;
+          for (const [l,r] of common) {
+            const area=(r-l)*(y1-y0);
+            if (best && area<=best.area) continue;
+            const x0=l+(r-l)*0.08, x1=r-(r-l)*0.08;
+            const ll=(x,y)=>({x:x*c-y*s,y:x*s+y*c});
+            const corners=[ll(x0,y0),ll(x1,y0),ll(x1,y1),ll(x0,y1)];
+            if (x1-x0<y1-y0) corners.unshift(corners.pop());
+            best={area,corners,center:ll((x0+x1)/2,(y0+y1)/2),spanX:x1-x0,spanY:y1-y0};
+          }
+        }
+      }
     }
-    const cx = sumX / pts.length;
-    const cy = sumY / pts.length;
-    const spanX = Math.max(24, maxX - minX);
-    const spanY = Math.max(24, maxY - minY);
-
-    // 在田块内部按收缩包络生成 4 个往返作业航点
-    const insetX = spanX * 0.22;
-    const insetY = spanY * 0.22;
-    const wpXY = spanX >= spanY
-      ? [
-          { x: minX + insetX, y: minY + insetY },
-          { x: maxX - insetX, y: minY + insetY },
-          { x: maxX - insetX, y: maxY - insetY },
-          { x: minX + insetX, y: maxY - insetY }
-        ]
-      : [
-          { x: minX + insetX, y: minY + insetY },
-          { x: minX + insetX, y: maxY - insetY },
-          { x: maxX - insetX, y: maxY - insetY },
-          { x: maxX - insetX, y: minY + insetY }
-        ];
+    if (!best) return null;
+    const {corners:wpXY,center:{x:cx,y:cy},spanX,spanY}=best;
 
     // 计算田块中心相对最近露头铁路的法向远离方向，生成安全退避降落点
     const centerInfo = sectionsXY && sectionsXY.length
@@ -224,7 +240,7 @@ window.PhysicsEngine = (function () {
     awayX /= awayNorm;
     awayY /= awayNorm;
 
-    // 退避点设在田块背离铁路一侧外延 45 m 处，确保脱离近轨风险带
+    // 演练参考点不属于田内作业航线，不参与田界检查。
     const retreatDist = Math.max(55, Math.min(115, Math.max(spanX, spanY) * 0.55));
     const guideXY = {
       x: cx + awayX * retreatDist,

@@ -870,6 +870,8 @@ window.CloseupGraphics = (function () {
   // ===========================================================================
   // 3. 「推演沙盘」二维轨迹 A/B 对比画布与双曲线趋势图渲染
   // ===========================================================================
+  // 瓦片可能在切换地块后才加载完，回调只允许重画同一画布的最新试算。
+  const latestSandbox = new WeakMap();
   function renderSandboxComparison(mapCanvas, trendCanvas, snapshot, simA, simB, wind) {
     // (A) 二维平面轨迹对照画布
     const m = syncCanvasDpr(mapCanvas);
@@ -882,6 +884,8 @@ window.CloseupGraphics = (function () {
     const exposedXY = [geo.westExposedLine, geo.exposedRailwayLine].map(l => l.map(physics.llToXY));
     const railNear = physics.nearestOnTrackDetailed(pts[0], exposedXY, false);
     if (railNear.distance <= 650) pts.push(railNear.point);
+    // 航线校验只取真实传给沙盘的田块与航点，避免远处铁路将田界压得太小。
+    if (snapshot.showRoute) pts.splice(0,pts.length,...snapshot.fieldCoords.map(physics.llToXY));
 
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
     for (const p of pts) {
@@ -898,7 +902,13 @@ window.CloseupGraphics = (function () {
       ppm: Math.max(0.38, Math.min(2.5, Math.min((m.w * 0.88) / spanX, (m.h * 0.84) / spanY)))
     };
 
-    drawTerrainBaseplate(m.ctx, m.w, m.h, view, () => renderSandboxComparison(mapCanvas, trendCanvas, snapshot, simA, simB, wind));
+    if (snapshot.showRoute) view.ppm = Math.min(6, m.w*0.8/(maxX-minX), m.h*0.79/(maxY-minY));
+    latestSandbox.set(mapCanvas, {trendCanvas,snapshot,simA,simB,wind});
+    drawTerrainBaseplate(m.ctx, m.w, m.h, view, () => {
+      const latest = latestSandbox.get(mapCanvas);
+      if (!mapCanvas.offsetWidth || !latest) return;
+      renderSandboxComparison(mapCanvas, latest.trendCanvas, latest.snapshot, latest.simA, latest.simB, latest.wind);
+    });
     drawRailwayOnCanvas(m.ctx, m.w, m.h, view);
     if (snapshot.fieldCoords) {
       drawPolygonLL(m.ctx, snapshot.fieldCoords, m.w, m.h, view, "rgba(88, 210, 255, 0.85)", "rgba(60, 200, 255, 0.12)");
@@ -906,41 +916,66 @@ window.CloseupGraphics = (function () {
 
     // 方案 A（不干预继续原航线）与方案 B（按设定时延退往安全退避点）
     const colA = simA.ttcRed !== null ? "#ff5a67" : simA.ttcNear !== null ? "#ff9f43" : "#47dcff";
-    drawPathLL(m.ctx, simA.pathLL, m.w, m.h, view, colA, 3.0, [7, 5]);
-    drawPathLL(m.ctx, simB.pathLL, m.w, m.h, view, "#36d39e", 3.0, [5, 4]);
+    if (snapshot.showRoute) {
+      const loop = [...snapshot.waypointsLL,snapshot.waypointsLL[0]];
+      drawPathLL(m.ctx,loop,m.w,m.h,view,"#16202b",5);
+      drawPathLL(m.ctx,loop,m.w,m.h,view,"#ffda72",2.5);
+      m.ctx.save();
+      m.ctx.textAlign="center";
+      m.ctx.textBaseline="middle";
+      m.ctx.font="bold 12px sans-serif";
+      snapshot.waypointsLL.forEach((point,i)=>{
+        const p = xyToScreen(physics.llToXY(point),m.w,m.h,view);
+        m.ctx.beginPath();
+        m.ctx.arc(p.x,p.y,10,0,Math.PI*2);
+        m.ctx.fillStyle="#ffda72";
+        m.ctx.fill();
+        m.ctx.strokeStyle="#16202b";
+        m.ctx.lineWidth=2;
+        m.ctx.stroke();
+        m.ctx.fillStyle="#16202b";
+        m.ctx.fillText(String(i+1),p.x,p.y+0.5);
+      });
+      m.ctx.restore();
+    } else {
+      drawPathLL(m.ctx, simA.pathLL, m.w, m.h, view, colA, 3.0, [7, 5]);
+      drawPathLL(m.ctx, simB.pathLL, m.w, m.h, view, "#36d39e", 3.0, [5, 4]);
 
-    // 起点与安全退避点 H
-    const startS = xyToScreen(physics.llToXY(snapshot.startCoord), m.w, m.h, view);
-    const guideS = xyToScreen(physics.llToXY(snapshot.guideTargetLL), m.w, m.h, view);
+      // 起点与安全退避点 H
+      const startS = xyToScreen(physics.llToXY(snapshot.startCoord), m.w, m.h, view);
+      const guideS = xyToScreen(physics.llToXY(snapshot.guideTargetLL), m.w, m.h, view);
 
-    m.ctx.save();
-    m.ctx.beginPath();
-    m.ctx.arc(guideS.x, guideS.y, 7, 0, Math.PI * 2);
-    m.ctx.fillStyle = "#0b2c20";
-    m.ctx.fill();
-    m.ctx.strokeStyle = "#36d39e";
-    m.ctx.lineWidth = 2;
-    m.ctx.stroke();
-    m.ctx.fillStyle = "#7cf7c9";
-    m.ctx.font = "bold 10px sans-serif";
-    m.ctx.textAlign = "center";
-    m.ctx.textBaseline = "middle";
-    m.ctx.fillText("H", guideS.x, guideS.y + 0.5);
+      m.ctx.save();
+      m.ctx.beginPath();
+      m.ctx.arc(guideS.x, guideS.y, 7, 0, Math.PI * 2);
+      m.ctx.fillStyle = "#0b2c20";
+      m.ctx.fill();
+      m.ctx.strokeStyle = "#36d39e";
+      m.ctx.lineWidth = 2;
+      m.ctx.stroke();
+      m.ctx.fillStyle = "#7cf7c9";
+      m.ctx.font = "bold 10px sans-serif";
+      m.ctx.textAlign = "center";
+      m.ctx.textBaseline = "middle";
+      m.ctx.fillText("H", guideS.x, guideS.y + 0.5);
 
-    m.ctx.beginPath();
-    m.ctx.arc(startS.x, startS.y, 6, 0, Math.PI * 2);
-    m.ctx.fillStyle = "#ffd54f";
-    m.ctx.fill();
-    m.ctx.strokeStyle = "#ffffff";
-    m.ctx.lineWidth = 1.8;
-    m.ctx.stroke();
-    m.ctx.restore();
+      m.ctx.beginPath();
+      m.ctx.arc(startS.x, startS.y, 6, 0, Math.PI * 2);
+      m.ctx.fillStyle = "#ffd54f";
+      m.ctx.fill();
+      m.ctx.strokeStyle = "#ffffff";
+      m.ctx.lineWidth = 1.8;
+      m.ctx.stroke();
+      m.ctx.restore();
 
-    drawWindBadge(m.ctx, m.w - 14, 14, wind);
+      drawWindBadge(m.ctx, m.w - 14, 14, wind);
+    }
     drawScaleBar(m.ctx, 14, m.h - 14, view.ppm);
 
     // (B) 双曲线距轨距离对比图
     const t = syncCanvasDpr(trendCanvas);
+    // 每次调参或重绘都清除旧曲线和坐标，避免不同目标共用同一张趋势图。
+    t.ctx.clearRect(0, 0, t.w, t.h);
     const pad = { l: 44, r: 16, t: 12, b: 22 };
     const cw = t.w - pad.l - pad.r;
     const ch = t.h - pad.t - pad.b;
@@ -948,7 +983,7 @@ window.CloseupGraphics = (function () {
     let maxD = 180;
     for (const s of simA.secSamples) maxD = Math.max(maxD, s.dist);
     for (const s of simB.secSamples) maxD = Math.max(maxD, s.dist);
-    maxD = Math.min(1200, Math.ceil((maxD * 1.12) / 50) * 50);
+    maxD = Math.ceil((maxD * 1.12) / 50) * 50;
 
     const xOf = sec => pad.l + (sec / 60) * cw;
     const yOf = d => pad.t + ch - Math.max(0, Math.min(1, d / maxD)) * ch;
@@ -979,7 +1014,7 @@ window.CloseupGraphics = (function () {
     t.ctx.textBaseline = "middle";
     t.ctx.fillText(`${maxD}m`, pad.l - 6, pad.t + 4);
     if (100 < maxD * 0.92) t.ctx.fillText("100m", pad.l - 6, yOf(100));
-    if (30 < maxD * 0.86) t.ctx.fillText("30m", pad.l - 6, yOf(30));
+    if (yOf(30) - yOf(100) > 12) t.ctx.fillText("30m", pad.l - 6, yOf(30));
 
     t.ctx.textAlign = "center";
     t.ctx.textBaseline = "top";

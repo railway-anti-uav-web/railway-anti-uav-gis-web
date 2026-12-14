@@ -1782,3 +1782,28 @@ button:disabled {
     min-height: 90px;
   }
 }
+
+/* 第一轮 · 在选中架次原有信息下展示试算依据，保持风险色与方案颜色分离。 */
+.comparison-note,.handoff-hint {font-size:12px;line-height:1.65;color:var(--text-secondary);overflow-wrap:anywhere}
+.comparison-note {border-left:2px solid #b99ceb;padding:4px 9px;margin:8px 0;white-space:pre-line;background:#141f31;font-variant-numeric:tabular-nums}
+.comparison-note::first-line {color:#d3c1ff;font-weight:600}
+.handoff-hint {color:var(--accent-cyan);margin:4px 0}
+.shift-dialog {width:min(360px,94vw);background:var(--bg-input);color:var(--text-main);border:1px solid var(--border-strong);border-radius:12px;padding:22px;color-scheme:dark}
+.shift-dialog::backdrop {background:rgba(3,11,20,.65)}
+.shift-dialog form {display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.shift-dialog strong,.shift-dialog .muted-hint {grid-column:1/-1}
+.shift-dialog input {width:100%;margin-top:6px;background:var(--bg-root);color:inherit;padding:8px;border:1px solid var(--border-subtle)}
+#responseCard .card-header {flex-wrap:wrap}
+#plansTableBody .pending-shift {display:block;color:var(--accent-cyan);margin-top:4px}
+
+.closeup-title-wrap .closeup-badge {flex:none;white-space:nowrap}
+
+/* 候选田航点检查和监测对照仅用于查看，不改写实时轨迹。 */
+.route-toggle {display:flex;align-items:center;gap:6px;padding-top:5px;cursor:pointer}
+.route-toggle input {accent-color:var(--accent-cyan)}
+.route-toggle span {color:#ffd481}
+#trialOverlay {position:absolute;top:12px;right:55px;z-index:651;padding:9px 13px;color:var(--text-secondary);font-size:12px;line-height:1.7;background:rgba(9,19,31,.96);border:1px solid #9d87c7;border-radius:10px}
+#trialOverlay header {display:flex;align-items:center;justify-content:space-between;gap:16px;color:#d6beff;font-size:13px}
+#trialValues span:first-child {color:#ffbe66}
+#trialValues span:last-child {color:#77edda}
+@media(max-width:1240px){#trialOverlay{top:73px}}
