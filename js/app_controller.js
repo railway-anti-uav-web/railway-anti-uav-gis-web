@@ -211,6 +211,9 @@
   document.getElementById("chkAutoPilotResp").addEventListener("change", e => {
     world.setAutoPilotResponse(e.target.checked);
   });
+  document.getElementById("chkAutoEscalate").addEventListener("change", e => {
+    world.setAutoEscalate(e.target.checked);
+  });
 
   // 实时风速、风吹向滑块与快捷预设按钮
   const inputWindSpeed = document.getElementById("inputWindSpeed");
@@ -265,14 +268,18 @@
   document.getElementById("btnSimPilotAck").addEventListener("click", () => world.triggerPilotAck());
   document.getElementById("btnSimPilotTurn").addEventListener("click", () => world.triggerPilotTurnAway());
 
-  // 6. 右侧值守决策动作按钮与历史快照回看条
+  // 6. 右侧值守决策动作按钮、多手段人工接管点击与历史快照回看条
   document.getElementById("btnActionNotice").addEventListener("click", () => {
     const frame = world.getViewFrame();
+    if (frame.reviewMode) return;
     const sel = frame.targets.find(t => t.id === frame.selectedTargetId);
-    if (sel && sel.disposition.stage === "cleared") {
+    if (!sel) return;
+    if (sel.disposition.stage === "cleared" || sel.lastObservation.mode === "controlled_landed") {
       world.resumeTargetWork(sel.id);
+    } else if (sel.risk?.primaryAction === "rail_dispatch") {
+      world.notifyRailDuty(sel.id);
     } else {
-      world.sendOperatorNotice();
+      world.executeCountermeasure(sel.id, sel.risk?.primaryActionMethodKey || null);
     }
   });
   document.getElementById("btnActionRailDuty").addEventListener("click", () => {
@@ -336,6 +343,17 @@
   // 右侧目标队列：点击任意行切换当前查看目标
   delegatePress("targetQueueList", "[data-select-target]", row => {
     world.selectTarget(row.getAttribute("data-select-target"));
+  });
+
+  // 右侧分级驱离手段预演列表：支持人工一键点选任意可用手段接管执行
+  delegatePress("cmPreviewList", "[data-exec-cm]", btn => {
+    const frame = world.getViewFrame();
+    if (frame.reviewMode) return;
+    const methodKey = btn.getAttribute("data-exec-cm");
+    const tid = frame.selectedTargetId;
+    if (tid && methodKey) {
+      world.executeCountermeasure(tid, methodKey, { manualTakeover: true });
+    }
   });
 
   // 右下事件流：点击事件回看当时快照（后台实时世界继续运行）
@@ -570,11 +588,68 @@
     // 渲染未来 60 秒距离趋势曲线
     window.CloseupGraphics.renderDistanceTrendChart(distanceTrendCanvas, target);
 
-    // 风险依据列表与辅助决策建议
+    // 风险依据列表、分级响应徽章、多手段预演比选表与辅助决策建议
+    const tierBadge = document.getElementById("responseTierBadge");
+    const rTier = risk.responseTier || 0;
+    tierBadge.textContent = risk.responseTierLabel || "0级 · 白名单监控";
+    tierBadge.className = `tier-badge ${rTier > 0 ? `tier-${rTier}` : ""}`;
+
     document.getElementById("verifyStatusPill").textContent = frame.reviewMode
       ? "历史回看 · 返回实时后可操作"
       : risk.verificationLabel;
-    document.getElementById("riskReasonList").innerHTML = risk.reasons.map(r => `<li>${r}</li>`).join("");
+    setHtmlIfChanged(
+      document.getElementById("riskReasonList"),
+      risk.reasons.map(r => `<li>${r}</li>`).join("")
+    );
+
+    // 渲染一至三级柔性驱离手段预演结果表（常态无风险目标且未在处置中时折叠隐藏，保持界面清爽）
+    const cmListEl = document.getElementById("cmPreviewList");
+    const cms = pred.countermeasures || [];
+    const showCmTable = risk.rank >= 2 || (target.disposition.stage !== "idle" && target.disposition.stage !== "cleared");
+    cmListEl.hidden = !showCmTable;
+    if (showCmTable && cms.length > 0) {
+      // 精选展示最具代表性的候选手段（当前推荐 + 可用手段 + 典型受限淘汰对比项）
+      const activeKey = target.disposition.activeMethodKey;
+      const picked = cms.filter(
+        m =>
+          m.recommended ||
+          m.key === activeKey ||
+          m.feasible ||
+          m.key === "sms_voice" ||
+          m.key === "em_directional" ||
+          (m.key === "capture_net" && risk.rank >= 4)
+      );
+      const cmHtml = picked
+        .slice(0, 5)
+        .map(m => {
+          const isAct = activeKey === m.key && target.disposition.stage !== "cleared";
+          const rowCls = `cm-row ${m.recommended ? "is-recommended" : ""} ${isAct ? "is-active-cm" : ""}`;
+          let rightCtrl = "";
+          if (frame.reviewMode) {
+            rightCtrl = `<span class="cm-unavail">${m.recommended ? "★推荐" : m.feasible ? "可行" : "受限"}</span>`;
+          } else if (isAct) {
+            rightCtrl = `<span class="cm-unavail" style="color:#69d8ff;">执行中</span>`;
+          } else if (m.available) {
+            const btnLabel = m.recommended ? "★ 推荐" : m.feasible ? "执行" : "强行试执行";
+            rightCtrl = `<button type="button" class="cm-act-btn ${m.recommended ? "is-rec" : ""}" data-exec-cm="${m.key}">${btnLabel}</button>`;
+          } else {
+            rightCtrl = `<span class="cm-unavail">超距/无号</span>`;
+          }
+          return `
+            <div class="${rowCls}">
+              <span class="cm-tier-tag">${m.tierTag}</span>
+              <div class="cm-main-col">
+                <span class="cm-name">${m.name}</span>
+                <span class="cm-summary">${m.summaryText}</span>
+              </div>
+              <div>${rightCtrl}</div>
+            </div>
+          `;
+        })
+        .join("");
+      setHtmlIfChanged(cmListEl, cmHtml);
+    }
+
     document.getElementById("adviceSummaryBox").textContent = frame.reviewMode
       ? `${risk.adviceSummary}（当前处于历史快照回看，点击顶栏「返回实时」后可执行现场处置）`
       : risk.adviceSummary;
@@ -582,18 +657,12 @@
     const btnNotice = document.getElementById("btnActionNotice");
     const btnRail = document.getElementById("btnActionRailDuty");
     const isForcedLanded = obs.mode === "forced_landed";
-    // 历史回看模式或目标已原地迫降待回收时，禁用处置按钮防止跨时空误操作
-    btnNotice.disabled = Boolean(frame.reviewMode || isForcedLanded);
+    const isIdleNormal = risk.rank === 1 && target.disposition.stage === "idle" && obs.mode !== "controlled_landed";
+    btnNotice.disabled = Boolean(frame.reviewMode || isForcedLanded || isIdleNormal);
     btnRail.disabled = Boolean(frame.reviewMode);
 
-    if (isForcedLanded) {
-      btnNotice.textContent = "已迫降 · 待地面回收";
-    } else if (target.disposition.stage === "cleared") {
-      btnNotice.textContent = "换电恢复田内作业";
-    } else {
-      btnNotice.textContent = target.disposition.stage === "idle" ? "发送劝离提醒" : "再次发送劝离提醒";
-    }
-    btnRail.textContent = target.disposition.railDutyNotified ? "已通报行车值班室" : "通报行车值班室";
+    btnNotice.textContent = risk.primaryActionLabel || "维持常态跟踪";
+    btnRail.textContent = target.disposition.railDutyNotified ? "已启动列车限速协同" : "列车限速 / 通报行车";
 
     // 四步核销进度条高亮
     const st = target.disposition.stage;
@@ -607,10 +676,12 @@
       const key = el.dataset.vstep;
       el.classList.remove("is-done", "is-active");
       if (key === "turning" && st === "turning_away") {
-        el.textContent = `3. 实测转离(${target.disposition.recedingStreak}/3)`;
+        el.textContent = obs.mode === "controlled_descending"
+          ? "3. 受控降落中"
+          : `3. 偏离中(${target.disposition.recedingStreak}/3)`;
         el.classList.add("is-active");
       } else {
-        if (key === "turning") el.textContent = "3. 实测转离";
+        if (key === "turning") el.textContent = "3. 偏离/受控降";
         if (stepStates[key]) el.classList.add("is-done");
       }
     });
@@ -626,6 +697,7 @@
   const sbBattery = document.getElementById("sbBattery");
   const sbPayload = document.getElementById("sbPayload");
   const sbDelaySec = document.getElementById("sbDelaySec");
+  const sbMethodSelect = document.getElementById("sbMethodSelect");
   const sandboxFieldFilter = document.getElementById("sandboxFieldFilter");
   const sandboxFieldSelect = document.getElementById("sandboxFieldSelect");
 
@@ -706,9 +778,20 @@
 
   document.getElementById("btnCloneFromLive").addEventListener("click", loadLiveSnapshotIntoSandbox);
   document.getElementById("btnResetSandboxParams").addEventListener("click", syncSandboxSlidersToBaseline);
+  document.getElementById("btnApplySandboxToLive").addEventListener("click", () => {
+    const liveFrame = world.getViewFrame();
+    const targetExists = liveFrame.targets.some(t => t.id === sandboxBaseline.targetId);
+    const applyId = targetExists ? sandboxBaseline.targetId : liveFrame.selectedTargetId;
+    if (applyId) {
+      world.selectTarget(applyId);
+      world.executeCountermeasure(applyId, sbMethodSelect.value, { manualTakeover: true });
+      switchPage("monitor");
+    }
+  });
 
-  [sbWindSpeed, sbWindBearing, sbBattery, sbPayload, sbDelaySec].forEach(inp => {
+  [sbWindSpeed, sbWindBearing, sbBattery, sbPayload, sbDelaySec, sbMethodSelect].forEach(inp => {
     inp.addEventListener("input", runSandboxSimulation);
+    inp.addEventListener("change", runSandboxSimulation);
   });
 
   function runSandboxSimulation() {
@@ -717,6 +800,7 @@
     const battery = Number(sbBattery.value);
     const payload = Number(sbPayload.value);
     const delaySec = Number(sbDelaySec.value);
+    const methodKey = sbMethodSelect.value;
 
     document.getElementById("sbWindSpeedVal").textContent = `${windSpeed.toFixed(1)} m/s`;
     document.getElementById("sbWindBearingVal").textContent = `${windBearing}°`;
@@ -724,11 +808,24 @@
     document.getElementById("sbPayloadVal").textContent = `${payload.toFixed(1)} kg`;
     document.getElementById("sbDelaySecVal").textContent = `${delaySec} 秒`;
 
+    const methodSpecMap = {
+      sms_voice: { label: "一级·短信劝离", effectType: "fly_away", descent: 3.2 },
+      acoustic: { label: "一级·声学驱离", effectType: "fly_away", descent: 3.2 },
+      gps_spoof: { label: "二级·GPS诱导降落", effectType: "controlled_land", descent: 3.2 },
+      em_directional: { label: "二级·电磁压制返航", effectType: "rth_origin", descent: 3.2 },
+      companion_uav: { label: "二级·伴飞引导", effectType: "fly_away", descent: 3.2 },
+      laser_dazzle: { label: "三级·激光眩目迫降", effectType: "rapid_brake_land", descent: 2.0 },
+      capture_net: { label: "三级·捕捉网捕获", effectType: "net_capture", descent: 0.5 }
+    };
+    const spec = methodSpecMap[methodKey] || methodSpecMap.gps_spoof;
+    document.getElementById("sbColBHeader").textContent = `方案 B（${spec.label}）`;
+
     const windVec = physics.windVectorFromBearing(windSpeed, windBearing);
     const sectionsXY = world.getExposedSectionsXY();
     const setup = {
       start: sandboxBaseline.startCoord,
       waypoints: sandboxBaseline.waypointsLL,
+      originReturnLL: sandboxBaseline.waypointsLL?.[0] || sandboxBaseline.startCoord,
       guideTarget: sandboxBaseline.guideTargetLL,
       battery,
       payload,
@@ -736,16 +833,17 @@
       ratedPayload: sandboxBaseline.ratedPayload,
       desiredSpeed: sandboxBaseline.desiredSpeed,
       exitDesiredSpeed: sandboxBaseline.exitDesiredSpeed,
-      arrivalRadius: 10
+      arrivalRadius: 12
     };
 
-    // 方案 A：不干预继续原航线 vs 方案 B：经过 delaySec 秒响应转向安全退避点
+    // 方案 A：不干预继续原航线 vs 方案 B：按选定分级驱离手段物理效应推演 60 秒
     const simA = physics.simulate({
       setup,
       wind: windVec,
       sections: sectionsXY,
       trainWindow: sandboxBaseline.trainWindow,
       respondAt: null,
+      effectType: "none",
       waypointIndex: sandboxBaseline.waypointIndex || 0
     });
     const simB = physics.simulate({
@@ -754,22 +852,29 @@
       sections: sectionsXY,
       trainWindow: sandboxBaseline.trainWindow,
       respondAt: delaySec,
+      effectType: spec.effectType,
+      descentDurationSec: spec.descent,
       waypointIndex: sandboxBaseline.waypointIndex || 0
     });
 
     document.getElementById("sbStageTitle").textContent =
-      `${sandboxBaseline.title} · 未来 60 秒 A/B 轨迹反事实对照`;
+      `${sandboxBaseline.title} · 方案 A（不干预）vs 方案 B（${spec.label}）`;
     document.getElementById("sbCapReadout").textContent =
       `当前电量/载荷下可用空速上限 V_cap = ${simA.cap.toFixed(2)} m/s（风向 ${physics.formatBearingText(windBearing)}）`;
 
-    const bSafe = simB.ttcRed === null && (simB.ttcNear === null || simB.endTrackDist > 105);
+    const isLandMethod = spec.effectType === "controlled_land" || spec.effectType === "rapid_brake_land" || spec.effectType === "net_capture";
+    const bSafe = isLandMethod
+      ? (simB.ttcRed === null && simB.endTrackDist > 34 && !simB.overlap)
+      : (simB.ttcRed === null && !simB.nearOverlap && (simB.ttcNear === null || simB.endTrackDist > 105));
     const verdictEl = document.getElementById("sbVerdictBox");
     if (simA.ttcNear === null && simA.ttcRed === null) {
-      verdictEl.textContent = `当前风况与电量下，方案 A 全程最近距轨 ${simA.minTrackDist} m，未来 60 秒无入带风险，可保持常态监测。`;
+      verdictEl.textContent = `当前条件下，方案 A 全程最近距轨 ${simA.minTrackDist} m，未来 60 秒无入带风险，可保持 0 级常态监测。`;
     } else if (bSafe) {
-      verdictEl.textContent = `方案 A 预计 ${simA.ttcNear.toFixed(1)} 秒侵入 100 m 近轨带；采用方案 B（${delaySec}s 响应转向退避点）可将最近距轨控制在 ${simB.minTrackDist} m 并退至 ${simB.endTrackDist} m 安全区，柔性劝离可行。`;
+      verdictEl.textContent = isLandMethod
+        ? `方案 A 预计 ${simA.ttcNear.toFixed(1)}s 侵入近轨带；采用「${spec.label}」（${delaySec}s 生效）可将飞机平稳降停于距轨 ${simB.endTrackDist} m 安全位置，彻底阻断冲向铁轨。`
+        : `方案 A 预计 ${simA.ttcNear.toFixed(1)}s 侵入近轨带；采用「${spec.label}」（${delaySec}s 生效）可引导退至 ${simB.endTrackDist} m 安全区（最近 ${simB.minTrackDist} m）。`;
     } else {
-      verdictEl.textContent = `方案 A 与方案 B 均会进入近轨风险带（风速 ${windSpeed.toFixed(1)} m/s 超出当前机动余量或响应过晚），现场应立即通报行车值班室协同处置。`;
+      verdictEl.textContent = `「${spec.label}」在当前 ${windSpeed.toFixed(1)} m/s 风况或 ${delaySec}s 时延下仍无法阻止侵入风险带（结束距轨 ${simB.endTrackDist} m），请切换更高级别受控降落手段或启动列车限速协同！`;
     }
 
     const fmtTtc = val => (val === null ? "60s 未进入" : val === 0 ? "已处于带内" : `${val.toFixed(1)} 秒`);

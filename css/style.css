@@ -1084,6 +1084,131 @@ button:disabled {
   height: 120px;
 }
 
+/* 分级响应与多手段预演比选列表 */
+.tier-header-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tier-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  border: 1px solid rgba(116, 162, 204, 0.35);
+  background: rgba(18, 36, 54, 0.9);
+  color: #a8c7e2;
+}
+
+.tier-badge.tier-1 {
+  border-color: rgba(245, 200, 76, 0.55);
+  color: var(--risk-watch);
+  background: rgba(245, 200, 76, 0.14);
+}
+.tier-badge.tier-2 {
+  border-color: rgba(255, 159, 67, 0.60);
+  color: var(--risk-warn);
+  background: rgba(255, 159, 67, 0.16);
+}
+.tier-badge.tier-3 {
+  border-color: rgba(255, 90, 103, 0.65);
+  color: var(--risk-high);
+  background: rgba(255, 90, 103, 0.18);
+}
+
+.cm-preview-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 7px;
+  max-height: 118px;
+  overflow-y: auto;
+}
+
+.cm-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: rgba(13, 27, 42, 0.82);
+  border: 1px solid rgba(116, 162, 204, 0.14);
+  font-size: 11px;
+}
+
+.cm-row.is-recommended {
+  background: rgba(19, 54, 78, 0.72);
+  border-color: rgba(54, 211, 158, 0.55);
+}
+
+.cm-row.is-active-cm {
+  border-color: rgba(60, 200, 255, 0.72);
+  box-shadow: inset 0 0 0 1px rgba(60, 200, 255, 0.25);
+}
+
+.cm-tier-tag {
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.08);
+  color: #cfe6fa;
+}
+
+.cm-main-col {
+  min-width: 0;
+}
+
+.cm-name {
+  font-weight: 700;
+  color: #eaf4ff;
+  margin-right: 5px;
+}
+
+.cm-summary {
+  color: var(--text-secondary);
+  font-size: 10.5px;
+}
+
+.cm-act-btn {
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid rgba(60, 200, 255, 0.45);
+  background: rgba(21, 67, 104, 0.85);
+  color: #dff4ff;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.cm-act-btn:hover {
+  background: rgba(30, 96, 148, 0.95);
+}
+
+.cm-act-btn.is-rec {
+  border-color: rgba(54, 211, 158, 0.65);
+  background: rgba(22, 88, 67, 0.88);
+  color: #a5ffdf;
+}
+
+.cm-unavail {
+  font-size: 10px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.sb-method-select {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: #eaf4ff;
+  font-weight: 600;
+}
+
 /* 风险依据与处置建议 */
 .verify-status-pill {
   padding: 2px 8px;
@@ -1631,8 +1756,16 @@ button:disabled {
     height: 88px;
   }
   .reason-list {
-    margin: 0 0 5px;
-    font-size: 11.5px;
+    margin: 0 0 4px;
+    font-size: 11px;
+  }
+  .cm-preview-list {
+    max-height: 92px;
+    margin-bottom: 5px;
+    gap: 3px;
+  }
+  .cm-row {
+    padding: 3px 6px;
   }
   .reason-list li {
     margin-bottom: 2px;

@@ -176,6 +176,10 @@
                   <input type="checkbox" id="chkAutoPilotResp" checked />
                   <span>发出提醒后按飞手时延自动回执转向</span>
                 </label>
+                <label class="check-row compact-check">
+                  <input type="checkbox" id="chkAutoEscalate" checked />
+                  <span>低级手段未见效时自动逐级升级</span>
+                </label>
               </div>
 
               <!-- 列 2：实时风场动态注入 -->
@@ -300,25 +304,32 @@
           </div>
         </section>
 
-        <!-- 3. 风险判断依据、处置建议与四步核销 -->
+        <!-- 3. 分级响应、多手段预演比选与四步核销 -->
         <section class="panel-card">
           <header class="card-header">
-            <strong>风险依据与辅助决策</strong>
-            <span class="verify-status-pill" id="verifyStatusPill">常态监测中</span>
+            <div class="tier-header-group">
+              <strong>分级响应与手段预演</strong>
+              <span class="tier-badge" id="responseTierBadge">三级响应</span>
+            </div>
+            <span class="verify-status-pill" id="verifyStatusPill">0级常态监测</span>
           </header>
           <ul class="reason-list" id="riskReasonList"></ul>
+
+          <!-- 方案第四章一至三级柔性驱离手段实时预演比选表 -->
+          <div class="cm-preview-list" id="cmPreviewList" aria-label="分级驱离手段预演比选"></div>
+
           <div class="advice-box" id="adviceSummaryBox"></div>
           <div class="action-btn-row">
-            <button type="button" class="btn-primary" id="btnActionNotice">发送劝离提醒</button>
-            <button type="button" class="btn-warn" id="btnActionRailDuty">通报行车值班室</button>
+            <button type="button" class="btn-primary" id="btnActionNotice">执行推荐处置</button>
+            <button type="button" class="btn-warn" id="btnActionRailDuty">列车限速 / 通报行车</button>
           </div>
 
-          <!-- 严格四步核销进度条 -->
+          <!-- 严格四步闭环与即时降级进度条 -->
           <div class="verify-stepper" id="verifyStepper">
-            <div class="v-step" data-vstep="notice">1. 提醒已发</div>
-            <div class="v-step" data-vstep="ack">2. 收到回执</div>
-            <div class="v-step" data-vstep="turning">3. 实测转离</div>
-            <div class="v-step" data-vstep="cleared">4. 风险解除</div>
+            <div class="v-step" data-vstep="notice">1. 手段下发</div>
+            <div class="v-step" data-vstep="ack">2. 锁定/回执</div>
+            <div class="v-step" data-vstep="turning">3. 偏离/受控降</div>
+            <div class="v-step" data-vstep="cleared">4. 降级解除</div>
           </div>
         </section>
 
@@ -363,9 +374,22 @@
 
           <section class="panel-card">
             <header class="card-header">
-              <strong>A/B 对照参数调节</strong>
+              <strong>A/B 对照参数与驱离手段选择</strong>
               <button type="button" class="btn-subtle btn-xs" id="btnResetSandboxParams">恢复基线值</button>
             </header>
+
+            <div class="form-group" style="margin-bottom:8px;">
+              <label for="sbMethodSelect">方案 B 拟采用的柔性驱离手段</label>
+              <select id="sbMethodSelect" class="sb-method-select">
+                <option value="sms_voice">一级 · 短信/电话预警劝离（飞手飞往退避点）</option>
+                <option value="acoustic">一级 · 定向声学驱离（≤500m 无电磁污染）</option>
+                <option value="gps_spoof" selected>二级 · GPS 导航欺骗（诱导原地受控降落）</option>
+                <option value="em_directional">二级 · 定向电磁干扰（压制链路触发原路返航）</option>
+                <option value="companion_uav">二级 · 防御无人机伴飞引导</option>
+                <option value="laser_dazzle">三级 · 低功率激光眩目 + 全频段迫降</option>
+                <option value="capture_net">三级 · 柔性捕捉网无损捕获（近距 ≤200m）</option>
+              </select>
+            </div>
 
             <div class="slider-row">
               <span>推演风速</span>
@@ -397,14 +421,15 @@
           <section class="panel-card">
             <header class="card-header">
               <strong>60 秒反事实对照结论</strong>
+              <button type="button" class="btn-primary btn-xs" id="btnApplySandboxToLive">应用方案B至现场目标</button>
             </header>
             <div class="sb-verdict-box" id="sbVerdictBox"></div>
             <table class="sb-compare-table">
               <thead>
                 <tr>
                   <th>评估指标</th>
-                  <th>方案 A（继续原航线）</th>
-                  <th>方案 B（按时延退避）</th>
+                  <th>方案 A（不干预）</th>
+                  <th id="sbColBHeader">方案 B（选定手段）</th>
                 </tr>
               </thead>
               <tbody id="sbCompareTbody"></tbody>

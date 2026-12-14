@@ -433,6 +433,24 @@ window.createCorridorMap = function createCorridorMap(options = {}) {
           interactive: false
         }).addTo(layerGroups.trajectories);
       }
+
+      // 当声学、GPS 导航欺骗、定向电磁、伴飞、激光或捕捉网正在作用时，绘制站点至目标的定向作用波束（停波即消失）
+      if (t.activeBeam) {
+        const b = t.activeBeam;
+        L.polyline([b.fromCoord, b.toCoord], {
+          color: b.color,
+          weight: 7,
+          opacity: 0.20,
+          interactive: false
+        }).addTo(layerGroups.trajectories);
+        L.polyline([b.fromCoord, b.toCoord], {
+          color: b.color,
+          weight: 2.6,
+          dashArray: "7 5",
+          opacity: 0.96,
+          interactive: false
+        }).addTo(layerGroups.trajectories);
+      }
     }
 
     // 3. 刷新无人机方位图标与精简单行标牌
@@ -447,15 +465,22 @@ window.createCorridorMap = function createCorridorMap(options = {}) {
     for (const t of frame.targets) {
       const coord = t.lastObservation.coord;
       const isSel = t.id === frame.selectedTargetId;
-      const isForcedLanded = t.lastObservation.mode === "forced_landed";
-      const bg = isForcedLanded ? "#9fb3c8" : colorForRisk(t.risk?.levelKey);
+      const obsMode = t.lastObservation.mode;
+      const isForcedLanded = obsMode === "forced_landed";
+      const isControlledLanded = obsMode === "controlled_landed";
+      const isDescending = obsMode === "controlled_descending";
+      const bg = isForcedLanded ? "#9fb3c8" : isControlledLanded ? "#36d39e" : colorForRisk(t.risk?.levelKey);
       const arrow = t.prediction?.closingRateMps > 0.14 ? "↓" : t.prediction?.closingRateMps < -0.14 ? "↑" : "";
       const distText = `${Math.round(t.prediction?.currentDist ?? t.lastObservation.railDist)}m${arrow}`;
       const calloutText = isForcedLanded
         ? `${t.id} · 已迫降 · 待回收`
-        : t.signalLost
-          ? `${t.id} · 信号中断`
-          : `${t.id} · ${distText} · ${t.risk?.levelText || "常态"}`;
+        : isControlledLanded
+          ? `${t.id} · 已受控降落（${Math.round(t.prediction?.currentDist ?? t.lastObservation.railDist)}m）`
+          : isDescending
+            ? `${t.id} · 受控降落中`
+            : t.signalLost
+              ? `${t.id} · 信号中断`
+              : `${t.id} · ${distText} · ${t.risk?.levelText || "常态"}`;
 
       let marker = uavMarkers.get(t.id);
       if (!marker) {

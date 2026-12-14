@@ -535,8 +535,45 @@ window.CloseupGraphics = (function () {
         }
       }
 
-      // 6. 绘制选中无人机按比例机身与标识牌（机体与字母分离，绝不遮挡半块田）
+      // 6. 绘制选中无人机按比例机身、定向驱离作用波束与标识牌（机体与字母分离，绝不遮挡半块田）
       const us = xyToScreen(view.obsXY, w, h, view);
+      if (target.activeBeam) {
+        const fromXY = physics.llToXY(target.activeBeam.fromCoord);
+        const fs = xyToScreen(fromXY, w, h, view);
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(fs.x, fs.y);
+        ctx.lineTo(us.x, us.y);
+        ctx.strokeStyle = target.activeBeam.color;
+        ctx.globalAlpha = 0.24;
+        ctx.lineWidth = 8;
+        ctx.stroke();
+
+        ctx.globalAlpha = 0.95;
+        ctx.setLineDash([7, 5]);
+        ctx.lineWidth = 2.4;
+        ctx.stroke();
+
+        // 在目标旁侧标出当前生效手段与实时功率
+        const beamTag = `${target.activeBeam.methodName} · ${target.activeBeam.powerPct}%`;
+        ctx.setLineDash([]);
+        ctx.font = "bold 10.5px sans-serif";
+        const bw = ctx.measureText(beamTag).width + 12;
+        const bx = Math.max(8, Math.min(w - bw - 8, us.x - bw / 2));
+        const by = Math.min(h - 28, us.y + 12);
+        ctx.fillStyle = "rgba(8, 22, 34, 0.92)";
+        ctx.strokeStyle = target.activeBeam.color;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, bw, 17, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#e8f8ff";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(beamTag, bx + 6, by + 8.5);
+        ctx.restore();
+      }
       if (target.signalLost && target.uncertaintyRadiusMeters > 0) {
         ctx.save();
         ctx.beginPath();

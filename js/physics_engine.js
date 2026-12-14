@@ -240,7 +240,14 @@ window.PhysicsEngine = (function () {
     };
   }
 
-  // 固定时长轨迹快速仿真：供推演沙盘 A/B 变量对比、候选地块批量检验调用
+  // 固定时长轨迹快速仿真：支持多种分级柔性驱离物理效应预演
+  // effectType 取值：
+  // - "none"            : 不干预，维持原定航点飞行
+  // - "fly_away"        : 飞手受劝或声学/伴飞引导飞往外侧安全退避点（受机体最大空速 V_cap 约束）
+  // - "rth_origin"      : 定向电磁压制切断遥控后触发飞控失联原路返航（飞向起飞/补给原点）
+  // - "controlled_land" : GPS 导航欺骗诱导原地平稳受控降落（悬停姿态全力抗风，数秒内触地停桨）
+  // - "rapid_brake_land": 低功率激光眩目 + 全频段压制紧急制动迫降
+  // - "net_capture"     : 近距柔性捕捉网无损捕获（缠绕回收，水平位移归零）
   function simulate({
     setup,
     wind,
@@ -250,12 +257,20 @@ window.PhysicsEngine = (function () {
     customTarget = null,
     startOverride = null,
     horizon = HORIZON,
-    waypointIndex = 0
+    waypointIndex = 0,
+    effectType = null,
+    descentDurationSec = 3.5
   }) {
+    const resolvedEffect = effectType || (respondAt === null ? "none" : "fly_away");
     const startLL = startOverride || setup.start;
     let position = llToXY(startLL);
     const targets = (setup.waypoints || [startLL]).map(llToXY);
-    const exitXY = respondAt === null ? null : llToXY(customTarget || setup.guideTarget || startLL);
+    const originXY = setup.originReturnLL ? llToXY(setup.originReturnLL) : targets[0];
+    const exitXY = resolvedEffect === "none"
+      ? null
+      : resolvedEffect === "rth_origin"
+        ? originXY
+        : llToXY(customTarget || setup.guideTarget || startLL);
     const cap = computeVcap(setup.battery, setup.payload, setup.baseSpeed, setup.ratedPayload);
 
     const pathLL = [startLL.slice()];
@@ -282,25 +297,47 @@ window.PhysicsEngine = (function () {
       let saturated = false;
 
       if (step > 0) {
-        const isExiting = Boolean(exitXY && elapsed >= respondAt);
-        const wantSpeed = isExiting ? (setup.exitDesiredSpeed || Math.max(4.4, setup.desiredSpeed)) : setup.desiredSpeed;
-        const motion = advanceRoute({
-          position,
-          waypoints: targets,
-          waypointIndex: index,
-          desiredSpeed: wantSpeed,
-          wind,
-          cap,
-          overrideTarget: isExiting ? exitXY : null,
-          dt: DT
-        });
-        index = motion.waypointIndex;
-        position = motion.position;
-        if (motion.saturated) saturatedSteps++;
-        saturated = motion.saturated;
-        const coord = xyToLL(position);
-        frames.push(coord);
-        if (step % 10 === 0) pathLL.push(coord);
+        const activeIntervention = resolvedEffect !== "none" && respondAt !== null && elapsed >= respondAt;
+        if (
+          activeIntervention &&
+          (resolvedEffect === "controlled_land" || resolvedEffect === "rapid_brake_land" || resolvedEffect === "net_capture")
+        ) {
+          const landSpan = resolvedEffect === "net_capture" ? 0.4 : resolvedEffect === "rapid_brake_land" ? 2.0 : descentDurationSec;
+          if (elapsed < respondAt + landSpan) {
+            // 受控竖直下降阶段：水平期望速度归零，100% 可用推力用于抵消水平风漂
+            const hoverStep = stepKinematics(position, { x: 0, y: 0 }, wind, cap, DT);
+            position = hoverStep.position;
+            saturated = hoverStep.saturated;
+            if (saturated) saturatedSteps++;
+          } else {
+            // 已平稳触地或被捕捉网捕获：对地静止，补齐后续时间采样
+            reached = true;
+            arrival = elapsed;
+          }
+          const coord = xyToLL(position);
+          frames.push(coord);
+          if (step % 10 === 0) pathLL.push(coord);
+        } else {
+          const isExiting = Boolean(activeIntervention && exitXY);
+          const wantSpeed = isExiting ? (setup.exitDesiredSpeed || Math.max(4.4, setup.desiredSpeed)) : setup.desiredSpeed;
+          const motion = advanceRoute({
+            position,
+            waypoints: targets,
+            waypointIndex: index,
+            desiredSpeed: wantSpeed,
+            wind,
+            cap,
+            overrideTarget: isExiting ? exitXY : null,
+            dt: DT
+          });
+          index = motion.waypointIndex;
+          position = motion.position;
+          if (motion.saturated) saturatedSteps++;
+          saturated = motion.saturated;
+          const coord = xyToLL(position);
+          frames.push(coord);
+          if (step % 10 === 0) pathLL.push(coord);
+        }
       }
 
       const distance = distanceToTrack(position, sections, false);
@@ -333,13 +370,22 @@ window.PhysicsEngine = (function () {
         if (inTrainWin) overlap = true;
       }
 
-      if (exitXY && elapsed >= respondAt && Math.hypot(position.x - exitXY.x, position.y - exitXY.y) <= (setup.arrivalRadius || 10)) {
+      const reachedExitPad =
+        exitXY &&
+        resolvedEffect !== "controlled_land" &&
+        resolvedEffect !== "rapid_brake_land" &&
+        resolvedEffect !== "net_capture" &&
+        respondAt !== null &&
+        elapsed >= respondAt &&
+        Math.hypot(position.x - exitXY.x, position.y - exitXY.y) <= (setup.arrivalRadius || 12);
+
+      if (reached || reachedExitPad) {
         reached = true;
-        arrival = elapsed;
+        if (arrival === null) arrival = elapsed;
         if (pathLL[pathLL.length - 1] !== frames[frames.length - 1]) {
           pathLL.push(frames[frames.length - 1]);
         }
-        // 抵达安全退避点后保持悬停停降，补齐剩余秒级采样供趋势图对齐横轴
+        // 抵达安全退避点或受控触地后保持静止，补齐剩余秒级采样供趋势图对齐横轴
         const holdCoord = frames[frames.length - 1];
         const holdDist = +distance.toFixed(1);
         const holdBandDist = +bandDistance.toFixed(1);
