@@ -149,16 +149,10 @@
       corridorMap.setLayerVisible(chk.dataset.layer, chk.checked);
     });
   });
-  // 密钥只从当前页面的输入框读取，离线底图无需配置。
-  const onlineKey = document.getElementById("tdtOnlineKey");
   layerPopover.querySelectorAll('input[name="baseTileMode"]').forEach(rad => {
     rad.addEventListener("change", () => {
-      if (rad.checked) corridorMap.setBaseTileMode(rad.value, onlineKey.value.trim());
+      if (rad.checked) corridorMap.setBaseTileMode(rad.value);
     });
-  });
-  onlineKey.addEventListener("change", () => {
-    const online = layerPopover.querySelector('input[name="baseTileMode"][value="online"]');
-    if (online.checked) corridorMap.setBaseTileMode("online", onlineKey.value.trim());
   });
 
   document.getElementById("btnResetCorridorView").addEventListener("click", () => {
@@ -290,10 +284,22 @@
   });
 
   const reviewScrubber = document.getElementById("reviewScrubber");
+  let isScrubbingReview = false;
+  reviewScrubber.addEventListener("pointerdown", () => {
+    isScrubbingReview = true;
+  });
+  window.addEventListener("pointerup", () => {
+    isScrubbingReview = false;
+  });
   reviewScrubber.addEventListener("input", () => {
     world.seekHistorySnapshot(Number(reviewScrubber.value));
   });
+  reviewScrubber.addEventListener("change", () => {
+    isScrubbingReview = false;
+    world.seekHistorySnapshot(Number(reviewScrubber.value));
+  });
   document.getElementById("btnReturnLive").addEventListener("click", () => {
+    isScrubbingReview = false;
     world.exitReviewToLive();
   });
 
@@ -307,6 +313,58 @@
   function scenarioTitle(key) {
     return { gust: "山口阵风", normal: "平风常态", busy: "农忙多机", clean: "净空手投" }[key] || "实时监测";
   }
+
+  // 仅在 HTML 内容确实变化时才重写 DOM，避免倍速运行下每秒多次重建节点导致“点击落空”
+  function setHtmlIfChanged(el, html) {
+    if (el.__lastHtml !== html) {
+      el.__lastHtml = html;
+      el.innerHTML = html;
+    }
+  }
+
+  // 列表类区域统一使用“事件委托 + pointerdown”响应点击：
+  // 按下瞬间即触发，不依赖按下与抬起之间节点保持不变，彻底解决实时刷新列表难以点中的问题
+  function delegatePress(containerId, selector, handler) {
+    const box = document.getElementById(containerId);
+    box.addEventListener("pointerdown", e => {
+      if (e.button !== 0) return;
+      const hit = e.target.closest(selector);
+      if (hit && box.contains(hit)) handler(hit, e);
+    });
+  }
+
+  // 右侧目标队列：点击任意行切换当前查看目标
+  delegatePress("targetQueueList", "[data-select-target]", row => {
+    world.selectTarget(row.getAttribute("data-select-target"));
+  });
+
+  // 右下事件流：点击事件回看当时快照（后台实时世界继续运行）
+  delegatePress("monitorEventList", "[data-seek-sec]", item => {
+    const tid = item.getAttribute("data-seek-target");
+    if (tid) world.selectTarget(tid);
+    world.seekHistorySnapshot(Number(item.getAttribute("data-seek-sec")));
+  });
+
+  // 作业计划表：定位在飞目标 / 发送改期并确认
+  delegatePress("plansTableBody", "[data-focus-live],[data-resched-plan]", btn => {
+    const focusId = btn.getAttribute("data-focus-live");
+    if (focusId) {
+      world.selectTarget(focusId);
+      switchPage("monitor");
+      const target = world.getViewFrame().targets.find(t => t.id === focusId);
+      if (target) corridorMap.focusTarget(target.lastObservation.coord, 15.6);
+      return;
+    }
+    world.rescheduleFlightPlan(btn.getAttribute("data-resched-plan"), "16:30–18:00");
+  });
+
+  // 作业计划页事件归档：点击跳回实时监测并回看快照
+  delegatePress("archiveEventList", "[data-arch-sec]", el => {
+    const tid = el.getAttribute("data-arch-target");
+    if (tid) world.selectTarget(tid);
+    world.seekHistorySnapshot(Number(el.getAttribute("data-arch-sec")));
+    switchPage("monitor");
+  });
 
   // 7. 渲染顶栏与「实时监测」全量视图帧
   function renderTopbar(frame) {
@@ -347,14 +405,17 @@
           : `${firstTrain.code} · ${firstTrain.sectionName}`)
       : "当前区段无列车";
 
-    // (2) 历史回看浮动条同步
+    // (2) 历史回看浮动条同步（用户按住拖动滑块期间绝不覆盖 value，防止滑块弹回拖不动）
     const reviewBanner = document.getElementById("reviewBanner");
     reviewBanner.hidden = !frame.reviewMode;
     if (frame.reviewMode) {
-      document.getElementById("reviewClockText").textContent = `回看时刻 ${frame.clock}（实时 ${frame.liveClock || frame.clock}）`;
+      document.getElementById("reviewClockText").textContent =
+        `回看 ${frame.clock} ｜ 现场 ${frame.liveClock || frame.clock}`;
       reviewScrubber.min = String(Math.floor(frame.historyRange.minSec));
       reviewScrubber.max = String(Math.floor(frame.historyRange.maxSec));
-      reviewScrubber.value = String(Math.round(frame.worldSec));
+      if (!isScrubbingReview) {
+        reviewScrubber.value = String(Math.round(frame.worldSec));
+      }
     }
 
     // (3) 底部抽屉风场与场景状态同步
@@ -381,14 +442,16 @@
     // (5) 右侧在空目标优先级队列
     const sysTag = document.getElementById("sysRecommendTag");
     const usrTag = document.getElementById("userViewingTag");
-    sysTag.textContent = frame.recommendedTargetId ? `系统优先关注 ${frame.recommendedTargetId}` : "当前无告警";
+    // 只有最高风险目标至少为「关注」时才提示系统优先关注，全场常态时不制造假告警
+    const topTarget = frame.targets[0];
+    sysTag.textContent = topTarget && topTarget.risk?.rank >= 2 ? `系统优先关注 ${topTarget.id}` : "当前无告警";
     usrTag.textContent = frame.selectedTargetId ? `当前查看 ${frame.selectedTargetId}` : "未选目标";
 
     const queueEl = document.getElementById("targetQueueList");
     if (frame.targets.length === 0) {
-      queueEl.innerHTML = `<div class="muted-hint" style="padding:8px;">当前走廊无在空无人机，可点击底部「地图投放目标」添加。</div>`;
+      setHtmlIfChanged(queueEl, `<div class="muted-hint" style="padding:8px;">当前走廊无在空无人机，可点击底部「地图投放目标」添加。</div>`);
     } else {
-      queueEl.innerHTML = frame.targets
+      const queueHtml = frame.targets
         .map(t => {
           const isSel = t.id === frame.selectedTargetId;
           const levelKey = t.risk?.levelKey || "normal";
@@ -419,13 +482,7 @@
           `;
         })
         .join("");
-
-      queueEl.querySelectorAll("[data-select-target]").forEach(row => {
-        row.addEventListener("click", () => {
-          const tid = row.getAttribute("data-select-target");
-          world.selectTarget(tid);
-        });
-      });
+      setHtmlIfChanged(queueEl, queueHtml);
     }
 
     // (6) 右侧选中目标详情、定量问答与 60 秒趋势图
@@ -434,7 +491,7 @@
 
     // (7) 右下实时事件流
     const evtEl = document.getElementById("monitorEventList");
-    evtEl.innerHTML = frame.events
+    const evtHtml = frame.events
       .slice(0, 20)
       .map(ev => {
         const toneCls = ev.tone === "warn" ? "tone-evt-warn" : ev.tone === "ok" ? "tone-evt-ok" : "";
@@ -449,15 +506,7 @@
         `;
       })
       .join("");
-
-    evtEl.querySelectorAll("[data-seek-sec]").forEach(item => {
-      item.addEventListener("click", () => {
-        const sec = Number(item.getAttribute("data-seek-sec"));
-        const tid = item.getAttribute("data-seek-target");
-        if (tid) world.selectTarget(tid);
-        world.seekHistorySnapshot(sec);
-      });
-    });
+    setHtmlIfChanged(evtEl, evtHtml);
   }
 
   // 渲染选中目标详情与四步核销状态条
@@ -522,13 +571,24 @@
     window.CloseupGraphics.renderDistanceTrendChart(distanceTrendCanvas, target);
 
     // 风险依据列表与辅助决策建议
-    document.getElementById("verifyStatusPill").textContent = risk.verificationLabel;
+    document.getElementById("verifyStatusPill").textContent = frame.reviewMode
+      ? "历史回看 · 返回实时后可操作"
+      : risk.verificationLabel;
     document.getElementById("riskReasonList").innerHTML = risk.reasons.map(r => `<li>${r}</li>`).join("");
-    document.getElementById("adviceSummaryBox").textContent = risk.adviceSummary;
+    document.getElementById("adviceSummaryBox").textContent = frame.reviewMode
+      ? `${risk.adviceSummary}（当前处于历史快照回看，点击顶栏「返回实时」后可执行现场处置）`
+      : risk.adviceSummary;
 
     const btnNotice = document.getElementById("btnActionNotice");
     const btnRail = document.getElementById("btnActionRailDuty");
-    if (target.disposition.stage === "cleared") {
+    const isForcedLanded = obs.mode === "forced_landed";
+    // 历史回看模式或目标已原地迫降待回收时，禁用处置按钮防止跨时空误操作
+    btnNotice.disabled = Boolean(frame.reviewMode || isForcedLanded);
+    btnRail.disabled = Boolean(frame.reviewMode);
+
+    if (isForcedLanded) {
+      btnNotice.textContent = "已迫降 · 待地面回收";
+    } else if (target.disposition.stage === "cleared") {
       btnNotice.textContent = "换电恢复田内作业";
     } else {
       btnNotice.textContent = target.disposition.stage === "idle" ? "发送劝离提醒" : "再次发送劝离提醒";
@@ -609,6 +669,7 @@
     const route = physics.buildFieldWorkRoute(field.coords, world.getExposedSectionsXY());
     if (!route) return;
     const liveFrame = world.getViewFrame();
+    const liveTrainInfo = world.computeFieldTrainWindow(route.centerLL, 60);
     sandboxBaseline = {
       sourceClock: liveFrame.clock,
       windSpeed: liveFrame.wind.speed,
@@ -633,10 +694,13 @@
       waypointsLL: route.waypointsLL,
       guideTargetLL: route.guideTargetLL,
       guideTargetName: `${field.name}外侧退避点`,
-      trainWindow: [16, 28]
+      trainWindow: liveTrainInfo ? liveTrainInfo.window : null
     };
+    const trainNote = liveTrainInfo
+      ? `实时列车表：+${liveTrainInfo.window[0]}s~+${liveTrainInfo.window[1]}s ${liveTrainInfo.trainCode} 经过${liveTrainInfo.sectionName}`
+      : "实时列车表：未来 60s 对应露头段无列车经过";
     document.getElementById("sandboxSourceSummary").textContent =
-      `已载入候选田块 ${field.code}（${field.name}，中心距露头轨 ${route.centerTrackDist} m）进行 60 秒边界条件推演。`;
+      `已载入候选田块 ${field.code}（${field.name}，中心距露头轨 ${route.centerTrackDist} m；${trainNote}）。初始电量与载荷可在下方自由调整。`;
     syncSandboxSlidersToBaseline();
   }
 
@@ -796,7 +860,7 @@
       `当前走廊实时风速 ${frame.wind.speed.toFixed(1)} m/s（${frame.wind.bearingText}），高于机型抗风上限的待飞计划建议提前协调改期`;
 
     const tbody = document.getElementById("plansTableBody");
-    tbody.innerHTML = frame.plans
+    const planRowsHtml = frame.plans
       .map(p => {
         const overWind = frame.wind.speed > p.windLimit;
         const statusTone = p.status.includes("预警") || (p.status === "待飞" && overWind)
@@ -826,26 +890,11 @@
         `;
       })
       .join("");
-
-    tbody.querySelectorAll("[data-focus-live]").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const tid = btn.getAttribute("data-focus-live");
-        world.selectTarget(tid);
-        switchPage("monitor");
-        const target = world.getViewFrame().targets.find(t => t.id === tid);
-        if (target) corridorMap.focusTarget(target.lastObservation.coord, 15.6);
-      });
-    });
-
-    tbody.querySelectorAll("[data-resched-plan]").forEach(btn => {
-      btn.addEventListener("click", () => {
-        world.rescheduleFlightPlan(btn.getAttribute("data-resched-plan"), "16:30–18:00");
-      });
-    });
+    setHtmlIfChanged(tbody, planRowsHtml);
 
     // 右侧完整历史事件归档
     const archEl = document.getElementById("archiveEventList");
-    archEl.innerHTML = frame.events
+    const archHtml = frame.events
       .map(ev => `
         <div class="event-item" data-arch-sec="${ev.sec}" data-arch-target="${ev.targetId || ""}">
           <div class="event-top">
@@ -856,16 +905,7 @@
         </div>
       `)
       .join("");
-
-    archEl.querySelectorAll("[data-arch-sec]").forEach(el => {
-      el.addEventListener("click", () => {
-        const sec = Number(el.getAttribute("data-arch-sec"));
-        const tid = el.getAttribute("data-arch-target");
-        if (tid) world.selectTarget(tid);
-        world.seekHistorySnapshot(sec);
-        switchPage("monitor");
-      });
-    });
+    setHtmlIfChanged(archEl, archHtml);
   }
 
   // =========================================================================

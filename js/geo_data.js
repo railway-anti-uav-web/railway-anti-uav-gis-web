@@ -4,7 +4,8 @@
 // 2. 大杨家坳地下短隧段（tunnelExemptLine）严格遵守地下隧道风险带豁免，不叠加红/橙地面风险带；
 // 3. 界面标签仅保留真实铁路设施与标准低空监测业务要素，不含任何草稿占位符。
 window.RAILWAY_GEO = {
-  // 天地图在线服务密钥（离线切片存在时优先读取本地离线瓦片）
+  // 固定内置天地图在线影像与注记服务密钥
+  tdtToken: "adbc83c1bbaed67b2181e686275eaa89",
   corridorCenter: [31.2728, 115.2028],
   corridorZoom: 14.75,
 
@@ -314,7 +315,7 @@ window.RAILWAY_GEO = {
         [31.27035, 115.19068],
         [31.26995, 115.19132]
       ],
-      guideTarget: [31.27018, 115.19045],
+      guideTarget: [31.26996, 115.19045],
       guideTargetName: "西侧安全退避空地"
     },
     {
@@ -338,11 +339,12 @@ window.RAILWAY_GEO = {
       desiredSpeed: 3.6,
       exitDesiredSpeed: 5.2,
       pilotDelaySec: 8,
+      maxDriftMeters: 620,
       start: [31.27035, 115.20735],
       waypoints: [
         [31.26915, 115.20775],
-        [31.26835, 115.20805],
-        [31.26945, 115.20755]
+        [31.26735, 115.20825],
+        [31.26935, 115.20760]
       ],
       guideTarget: [31.26785, 115.20815],
       guideTargetName: "桥南 350 m 外村口空地"

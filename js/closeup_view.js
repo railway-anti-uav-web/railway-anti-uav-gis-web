@@ -96,16 +96,21 @@ window.CloseupGraphics = (function () {
           let useZ = zoomUse;
           let useX = tx;
           let useY = ty;
+          let tileSrc = `./offline_map/tiles/img/${useZ}/${useX}/${useY}.png`;
           if (!tileSet.has(`${useX}/${useY}`)) {
             if (zoomUse === 17 && offlineSet16.has(`${Math.floor(tx / 2)}/${Math.floor(ty / 2)}`)) {
               useZ = 16;
               useX = Math.floor(tx / 2);
               useY = Math.floor(ty / 2);
+              tileSrc = `./offline_map/tiles/img/${useZ}/${useX}/${useY}.png`;
+            } else if (navigator.onLine && geo.tdtToken) {
+              const sub = Math.abs(tx + ty) % 8;
+              tileSrc = `https://t${sub}.tianditu.gov.cn/DataServer?T=img_w&x=${tx}&y=${ty}&l=${zoomUse}&tk=${encodeURIComponent(geo.tdtToken)}`;
             } else {
               continue;
             }
           }
-          const rec = getCachedImage(`./offline_map/tiles/img/${useZ}/${useX}/${useY}.png`, onAssetLoaded);
+          const rec = getCachedImage(tileSrc, onAssetLoaded);
           if (rec.loaded) {
             const b = tileBoundsLL(useX, useY, useZ);
             const nwXY = physics.llToXY(b.nw);
@@ -306,8 +311,10 @@ window.CloseupGraphics = (function () {
     let latestFrame = null;
     let lastTargetId = null;
 
-    // 鼠标滚轮缩放与拖拽平移支持
-    let dragging = false;
+    // 鼠标滚轮缩放与拖拽平移支持（设置 5px 拖拽启动阈值，防止随手单击误退自动视角）
+    let pointerDown = false;
+    let dragActivated = false;
+    let downOrigin = { x: 0, y: 0 };
     let dragLast = { x: 0, y: 0 };
     let currentView = { cx: -1605, cy: -22, ppm: 1.35 };
 
@@ -319,15 +326,23 @@ window.CloseupGraphics = (function () {
     }, { passive: false });
 
     canvas.addEventListener("mousedown", e => {
-      dragging = true;
+      if (e.button !== 0) return;
+      pointerDown = true;
+      dragActivated = false;
+      downOrigin = { x: e.clientX, y: e.clientY };
       dragLast = { x: e.clientX, y: e.clientY };
-      freeCenterXY = { cx: currentView.cx, cy: currentView.cy };
-      cameraMode = "free";
-      onModeChangedCallback?.(cameraMode);
     });
 
     window.addEventListener("mousemove", e => {
-      if (!dragging || !freeCenterXY) return;
+      if (!pointerDown) return;
+      if (!dragActivated) {
+        if (Math.hypot(e.clientX - downOrigin.x, e.clientY - downOrigin.y) < 5) return;
+        dragActivated = true;
+        freeCenterXY = { cx: currentView.cx, cy: currentView.cy };
+        cameraMode = "free";
+        onModeChangedCallback?.(cameraMode);
+      }
+      if (!freeCenterXY) return;
       const dx = e.clientX - dragLast.x;
       const dy = e.clientY - dragLast.y;
       dragLast = { x: e.clientX, y: e.clientY };
@@ -337,7 +352,8 @@ window.CloseupGraphics = (function () {
     });
 
     window.addEventListener("mouseup", () => {
-      dragging = false;
+      pointerDown = false;
+      dragActivated = false;
     });
 
     let onModeChangedCallback = null;

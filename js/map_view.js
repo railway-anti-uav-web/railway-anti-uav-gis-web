@@ -114,14 +114,21 @@ window.createCorridorMap = function createCorridorMap(options = {}) {
     }).addTo(map);
   }
 
-  // 底图切换管理（默认优先使用本地离线天地图影像）
+  // 底图切换管理（固定内置天地图密钥，默认直接启用天地图在线服务，断网时自动无感回退离线切片）
+  const FIXED_TDT_TOKEN = geo.tdtToken || "adbc83c1bbaed67b2181e686275eaa89";
   let activeTileLayers = [];
-  function setBaseTileMode(mode = "offline", onlineKey = "") {
+  function setBaseTileMode(mode = "online") {
     activeTileLayers.forEach(l => map.removeLayer(l));
     activeTileLayers = [];
 
-    if (mode === "online" && navigator.onLine && onlineKey) {
-      const tk = encodeURIComponent(onlineKey);
+    if (mode === "online" && navigator.onLine) {
+      const tk = encodeURIComponent(FIXED_TDT_TOKEN);
+      // 先垫一层本地离线瓦片使核心走廊零延迟出图，再叠加天地图全幅在线卫星影像与注记
+      if (offlineReady) {
+        const baseOffline = new OfflineTileLayer({ layerType: "img", minZoom: 12, maxZoom: 18, keepBuffer: 2 });
+        baseOffline.addTo(map);
+        activeTileLayers.push(baseOffline);
+      }
       const imgOnline = L.tileLayer(
         `https://t{s}.tianditu.gov.cn/DataServer?T=img_w&x={x}&y={y}&l={z}&tk=${tk}`,
         { subdomains: ["0", "1", "2", "3", "4", "5", "6", "7"], maxZoom: 18 }
@@ -130,9 +137,9 @@ window.createCorridorMap = function createCorridorMap(options = {}) {
         `https://t{s}.tianditu.gov.cn/DataServer?T=cia_w&x={x}&y={y}&l={z}&tk=${tk}`,
         { subdomains: ["0", "1", "2", "3", "4", "5", "6", "7"], maxZoom: 18, opacity: 0.78 }
       );
-      activeTileLayers = [imgOnline, ciaOnline];
       imgOnline.addTo(map);
       ciaOnline.addTo(map);
+      activeTileLayers.push(imgOnline, ciaOnline);
       options.onTileStatus?.("当前底图：天地图在线影像服务");
       return;
     }
@@ -143,15 +150,12 @@ window.createCorridorMap = function createCorridorMap(options = {}) {
       activeTileLayers = [imgOffline, ciaOffline];
       imgOffline.addTo(map);
       ciaOffline.addTo(map);
-      options.onTileStatus?.("当前底图：天地图离线卫星切片");
+      options.onTileStatus?.(mode === "online" ? "网络离线 · 已自动回退离线卫星切片" : "当前底图：天地图离线卫星切片");
     } else {
       options.onTileStatus?.("当前底图：本地参考卫星影像");
     }
-    if (mode === "online" && navigator.onLine && !onlineKey) {
-      options.onTileStatus?.("请输入天地图在线服务密钥。当前使用离线底图。");
-    }
   }
-  setBaseTileMode("offline");
+  setBaseTileMode("online");
 
   // 建立分层图层组，便于在顶栏「图层」菜单中独立控制显隐
   const layerGroups = {
@@ -245,7 +249,7 @@ window.createCorridorMap = function createCorridorMap(options = {}) {
           <strong>${f.code} · ${f.name}</strong><br/>
           <span>分级：${f.category}（${f.innerBand || "待核"}）</span><br/>
           <span style="font-size:11.5px;color:#41566b;">${f.note || f.basis || ""}</span><br/>
-          <button type="button" data-Jump-sandbox="${f.code}" style="margin-top:6px;padding:3px 8px;border-radius:4px;border:1px solid #16659e;background:#1873b4;color:#fff;cursor:pointer;">转入沙盘推演</button>
+          <button type="button" data-jump-sandbox="${f.code}" style="margin-top:6px;padding:3px 8px;border-radius:4px;border:1px solid #16659e;background:#1873b4;color:#fff;cursor:pointer;">转入沙盘推演</button>
         </div>`
       );
       poly.addTo(layerGroups.candidateFields);
@@ -443,21 +447,24 @@ window.createCorridorMap = function createCorridorMap(options = {}) {
     for (const t of frame.targets) {
       const coord = t.lastObservation.coord;
       const isSel = t.id === frame.selectedTargetId;
-      const bg = colorForRisk(t.risk?.levelKey);
+      const isForcedLanded = t.lastObservation.mode === "forced_landed";
+      const bg = isForcedLanded ? "#9fb3c8" : colorForRisk(t.risk?.levelKey);
       const arrow = t.prediction?.closingRateMps > 0.14 ? "↓" : t.prediction?.closingRateMps < -0.14 ? "↑" : "";
       const distText = `${Math.round(t.prediction?.currentDist ?? t.lastObservation.railDist)}m${arrow}`;
-      const calloutText = t.signalLost
-        ? `${t.id} · 信号中断`
-        : `${t.id} · ${distText} · ${t.risk?.levelText || "常态"}`;
+      const calloutText = isForcedLanded
+        ? `${t.id} · 已迫降 · 待回收`
+        : t.signalLost
+          ? `${t.id} · 信号中断`
+          : `${t.id} · ${distText} · ${t.risk?.levelText || "常态"}`;
 
       let marker = uavMarkers.get(t.id);
-      const html = `
-        <div class="uav-marker-root ${isSel ? "is-selected" : ""}">
-          <div class="uav-puck" style="background:${bg};">${t.id}</div>
-          <div class="uav-callout">${calloutText}</div>
-        </div>
-      `;
       if (!marker) {
+        const html = `
+          <div class="uav-marker-root ${isSel ? "is-selected" : ""}">
+            <div class="uav-puck" style="background:${bg};">${t.id}</div>
+            <div class="uav-callout">${calloutText}</div>
+          </div>
+        `;
         marker = L.marker(coord, {
           zIndexOffset: isSel ? 950 : 750,
           icon: L.divIcon({
@@ -471,38 +478,52 @@ window.createCorridorMap = function createCorridorMap(options = {}) {
           options.onSelectTarget?.(t.id);
         });
         marker.addTo(layerGroups.aircraft);
+        // 绑定按下即选中（防止高倍速连续移动时 click 落空，同时仅在常规查看模式下拦截地图点击）
+        const el = marker.getElement();
+        if (el) {
+          el.addEventListener("pointerdown", ev => {
+            if (ev.button === 0 && interactionMode === "normal") {
+              ev.stopPropagation();
+              options.onSelectTarget?.(t.id);
+            }
+          });
+        }
         uavMarkers.set(t.id, marker);
       } else {
+        // 原地复用已有 DOM 节点更新坐标、颜色与文字，绝不每秒调用 setIcon 重建节点
         marker.setLatLng(coord);
         marker.setZIndexOffset(isSel ? 950 : 750);
-        marker.setIcon(
-          L.divIcon({
-            className: "uav-div-icon",
-            iconSize: [0, 0],
-            iconAnchor: [0, 0],
-            html
-          })
-        );
+        const el = marker.getElement();
+        if (el) {
+          const rootEl = el.querySelector(".uav-marker-root");
+          const puckEl = el.querySelector(".uav-puck");
+          const calloutEl = el.querySelector(".uav-callout");
+          if (rootEl) rootEl.classList.toggle("is-selected", isSel);
+          if (puckEl && puckEl.style.background !== bg) puckEl.style.background = bg;
+          if (calloutEl && calloutEl.textContent !== calloutText) calloutEl.textContent = calloutText;
+        }
       }
     }
 
-    // 4. 刷新走廊连续运行列车（严格按比例 44px 贴轨居中旋转，进入短隧时半透明显示）
+    // 4. 刷新走廊连续运行列车（原地更新 DOM 位置与旋转角，避免重复解码精灵图）
     const activeTrainIds = new Set();
     for (const tr of frame.trains) {
       if (tr.approaching) continue;
       activeTrainIds.add(tr.trainId);
       const rotDeg = +(tr.bearingDeg - 90).toFixed(1);
       const pillLabel = tr.inTunnel ? `${tr.code} · 短隧内` : `${tr.code} · ${tr.speedKmh}km/h`;
-      const html = `
-        <div class="train-icon-wrap ${tr.inTunnel ? "in-tunnel" : ""}">
-          <div class="train-rotator" style="transform: translate(-50%, -50%) rotate(${rotDeg}deg);">
-            <img class="train-marker-img" src="./assets/vehicles/express.webp" alt="${tr.code}" />
-          </div>
-          <div class="train-pill">${pillLabel}</div>
-        </div>
-      `;
+      const transformStr = `translate(-50%, -50%) rotate(${rotDeg}deg)`;
+
       let tMarker = trainMarkers.get(tr.trainId);
       if (!tMarker) {
+        const html = `
+          <div class="train-icon-wrap ${tr.inTunnel ? "in-tunnel" : ""}">
+            <div class="train-rotator" style="transform: ${transformStr};">
+              <img class="train-marker-img" src="./assets/vehicles/express.webp" alt="${tr.code}" />
+            </div>
+            <div class="train-pill">${pillLabel}</div>
+          </div>
+        `;
         tMarker = L.marker(tr.coord, {
           interactive: false,
           zIndexOffset: 620,
@@ -517,14 +538,15 @@ window.createCorridorMap = function createCorridorMap(options = {}) {
         trainMarkers.set(tr.trainId, tMarker);
       } else {
         tMarker.setLatLng(tr.coord);
-        tMarker.setIcon(
-          L.divIcon({
-            className: "train-div-icon",
-            iconSize: [0, 0],
-            iconAnchor: [0, 0],
-            html
-          })
-        );
+        const el = tMarker.getElement();
+        if (el) {
+          const wrapEl = el.querySelector(".train-icon-wrap");
+          const rotEl = el.querySelector(".train-rotator");
+          const pillEl = el.querySelector(".train-pill");
+          if (wrapEl) wrapEl.classList.toggle("in-tunnel", Boolean(tr.inTunnel));
+          if (rotEl) rotEl.style.transform = transformStr;
+          if (pillEl && pillEl.textContent !== pillLabel) pillEl.textContent = pillLabel;
+        }
       }
     }
 

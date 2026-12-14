@@ -36,6 +36,7 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
   const state = {
     worldSec: 0,
     subStepCount: 0,
+    simTimeRemainder: 0,
     paused: false,
     speedMultiplier: 1,
     scenarioKey: "gust",
@@ -363,6 +364,7 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
     state.scenarioKey = scenarioKey;
     state.worldSec = 0;
     state.subStepCount = 0;
+    state.simTimeRemainder = 0;
     state.reviewMode = false;
     state.reviewSec = null;
     state.events = [];
@@ -570,6 +572,7 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
       baseSpeed: meta.baseSpeed,
       ratedPayload: meta.ratedPayload,
       desiredSpeed: meta.desiredSpeed,
+      maxDriftMeters: 560,
       start: coord.slice(),
       waypoints: waypointsLL,
       guideTarget: guideTargetLL,
@@ -644,7 +647,9 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
     let wpIdx = obs.waypointIndex;
     const curMode = obs.mode;
     const isAlreadyExiting = curMode === "exiting" || curMode === "holding_safe";
-    const isHolding = curMode === "holding_safe" || curMode === "resupply";
+    const isGroundStopped = curMode === "resupply" || curMode === "forced_landed";
+    const canHoldHover = curMode === "holding_safe" && state.wind.speed <= Math.max(8.0, cap);
+    const isHolding = isGroundStopped || canHoldHover;
 
     const pathLL = [obs.coord.slice()];
     const secSamples = [];
@@ -775,13 +780,15 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
     const d0 = secSamples[0].dist;
     const d3 = secSamples[Math.min(3, secSamples.length - 1)].dist;
     const closingRateMps = +((d0 - d3) / 3).toFixed(2);
-    const trendState = isHolding
-      ? "悬停待命"
-      : closingRateMps > 0.14
-        ? "靠近铁路"
-        : closingRateMps < -0.14
-          ? "远离铁路"
-          : "平行作业";
+    const trendState = curMode === "forced_landed"
+      ? "已迫降停桨"
+      : isHolding
+        ? "悬停待命"
+        : closingRateMps > 0.14
+          ? "靠近铁路"
+          : closingRateMps < -0.14
+            ? "远离铁路"
+            : "平行作业";
 
     // 并行评估“立即通知飞手转向安全退避点”反事实分支，判断柔性劝离时间余量是否充足
     const coopSim = engine.simulate({
@@ -844,6 +851,38 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
     };
 
     // 同步刷新该目标动态风险等级与辅助决策建议
+    // 若此前已判定“风险解除”，但因外部风场增强、新列车接入等原因导致风险重新升至警戒/高危，则自动重置核销状态机
+    if (
+      target.disposition.stage === "cleared" &&
+      curMode !== "forced_landed" &&
+      (ttc30 !== null || ttc100 !== null || conflict !== null)
+    ) {
+      target.disposition = {
+        stage: "idle",
+        noticeSentSec: null,
+        ackSec: null,
+        turnStartSec: null,
+        clearedSec: null,
+        autoAckDueSec: null,
+        autoTurnDueSec: null,
+        recedingStreak: 0,
+        railDutyNotified: false,
+        railDutySec: null,
+        safeLandCountdownSec: null
+      };
+      if (target.truth.mode === "holding_safe") {
+        target.truth.mode = "working";
+        target.lastObservation.mode = "working";
+      }
+      logEvent(
+        "re_alert",
+        `目标 ${target.id} 风险再次升高`,
+        "外部条件变化导致未来 60 秒重新出现近轨入带风险，已重置核销进度并恢复待处置状态",
+        target.id,
+        "warn"
+      );
+    }
+
     target.risk = evaluateTargetRiskAndAdvice(target);
   }
 
@@ -853,6 +892,7 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
     const disp = target.disposition;
     const lostDuration = +(state.worldSec - target.lastObservation.sec).toFixed(1);
     const isSignalLost = target.signalLost && lostDuration >= 3.0;
+    const isForcedLanded = target.lastObservation.mode === "forced_landed";
     const sectionName = geo.exposedSectionNames[target.lastObservation.sectionIndex] || "临近露头段";
 
     let levelKey = "normal";
@@ -861,7 +901,12 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
     const reasons = [];
 
     // 1. 判定风险等级与结构化依据
-    if (isSignalLost && (pred.currentDist <= 135 || pred.ttc100 !== null)) {
+    if (isForcedLanded) {
+      levelKey = pred.currentDist <= 100 ? "warn" : "watch";
+      levelText = pred.currentDist <= 100 ? "警戒" : "关注";
+      rank = pred.currentDist <= 100 ? 3 : 2;
+      reasons.push(`强风越界或低电触发保护，已原地迫降停桨（距${sectionName} ${pred.currentDist} m，待飞手回收至田头）`);
+    } else if (isSignalLost && (pred.currentDist <= 135 || pred.ttc100 !== null)) {
       levelKey = "high";
       levelText = "高危";
       rank = 4;
@@ -899,10 +944,18 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
       rank = 3;
       reasons.push(`探测信号中断 ${lostDuration.toFixed(0)} 秒，状态待复核（最后观测距轨 ${pred.currentDist} m）`);
     } else if (!target.registered && disp.stage !== "cleared") {
-      levelKey = "watch";
-      levelText = "关注";
-      rank = 2;
-      reasons.push(`未匹配到 UOM 报备计划，当前距${sectionName} ${pred.currentDist} m（${pred.trendState}）`);
+      // 未报备目标若已飞至 500 m 以外且正在远离铁路，则降级为常态，仅保留身份待核验说明
+      if (pred.currentDist > 500 && pred.closingRateMps <= -0.05) {
+        levelKey = "normal";
+        levelText = "常态";
+        rank = 1;
+        reasons.push(`身份待核验，但已远离至 ${pred.currentDist} m 外且持续远离铁路，无近轨威胁`);
+      } else {
+        levelKey = "watch";
+        levelText = "关注";
+        rank = 2;
+        reasons.push(`未匹配到 UOM 报备计划，当前距${sectionName} ${pred.currentDist} m（${pred.trendState}）`);
+      }
     } else if (pred.saturated && pred.closingRateMps > 0.14) {
       levelKey = "watch";
       levelText = "关注";
@@ -936,7 +989,11 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
     let primaryActionLabel = "维持常态跟踪";
     let adviceSummary = "目标运行平稳，保持常规自动跟踪。";
 
-    if (isSignalLost) {
+    if (isForcedLanded) {
+      primaryAction = "monitor";
+      primaryActionLabel = "已迫降待回收";
+      adviceSummary = `目标已原地迫降停桨，飞手正在地面回收至 ${target.fieldCode} 田头起降点。`;
+    } else if (isSignalLost) {
       primaryAction = "notify_rail";
       primaryActionLabel = "通报行车值班复核";
       adviceSummary = "目标观测信号中断，建议通报行车值班席关注对应露头区段，待信号恢复后复核。";
@@ -1009,6 +1066,7 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
 
   // 格式化严格四步核销状态文案
   function formatVerificationLabel(target, isSignalLost) {
+    if (target.lastObservation.mode === "forced_landed") return "已迫降 · 待回收";
     if (isSignalLost) return "信号中断 · 待复核";
     switch (target.disposition.stage) {
       case "notice_sent":
@@ -1018,22 +1076,26 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
       case "turning_away":
         return `实测航迹转离中（${target.disposition.recedingStreak}/3 次复核）`;
       case "cleared":
+        if (Number.isFinite(target.disposition.safeLandCountdownSec)) {
+          return `风险已解除（${Math.max(1, Math.ceil(target.disposition.safeLandCountdownSec))}s 后降落）`;
+        }
         return "风险已解除（航迹复核通过）";
       default:
         return target.disposition.railDutyNotified ? "已通报行车值班 · 持续盯防" : "常态监测中";
     }
   }
 
-  // 对全部在空目标执行滚动 60 秒重预测并刷新系统推荐最高优先级目标
+  // 对全部在空目标执行滚动 60 秒重预测并刷新系统推荐最高优先级目标（全场常态时 recommendedTargetId 为 null）
   function repredictAll(savePreviousReason = null) {
     ensureUpcomingTrains();
     for (const target of state.targets.values()) {
       predictTarget60s(target, savePreviousReason);
     }
     const ranked = getRankedTargets();
-    state.recommendedTargetId = ranked.length > 0 ? ranked[0].id : null;
+    const top = ranked[0] || null;
+    state.recommendedTargetId = top && (top.risk?.rank || 0) >= 2 ? top.id : null;
     if (!state.selectedTargetId || !state.targets.has(state.selectedTargetId)) {
-      state.selectedTargetId = state.recommendedTargetId;
+      state.selectedTargetId = state.recommendedTargetId || (top ? top.id : null);
     }
   }
 
@@ -1056,6 +1118,7 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
     state.worldSec = +(state.subStepCount * DT).toFixed(1);
     const windVec = engine.windVectorFromBearing(state.wind.speed, state.wind.bearing);
 
+    const landedToRemove = [];
     for (const target of state.targets.values()) {
       const tr = target.truth;
       const disp = target.disposition;
@@ -1075,6 +1138,41 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
         tr.groundVelocity = { x: 0, y: 0 };
         tr.groundSpeed = 0;
         tr.saturated = false;
+        // 已完成核销且停在安全退避点的目标，悬停满 30 秒未点恢复作业则自动安全降落并移出在空队列
+        if (disp.stage === "cleared") {
+          if (!Number.isFinite(disp.safeLandCountdownSec)) {
+            disp.safeLandCountdownSec = 30;
+          }
+          disp.safeLandCountdownSec = +(disp.safeLandCountdownSec - DT).toFixed(2);
+          if (disp.safeLandCountdownSec <= 0) {
+            landedToRemove.push(target);
+          }
+        }
+      } else if (tr.mode === "forced_landed") {
+        // 越界或低电原地迫降阶段：在迫降位置静止停留 8 秒展示“已迫降 · 待回收”，绝不直接瞬移闪现
+        tr.holdTimerSec -= DT;
+        tr.groundVelocity = { x: 0, y: 0 };
+        tr.groundSpeed = 0;
+        tr.saturated = false;
+        if (tr.holdTimerSec <= 0) {
+          const resetLL = target.params.startLL || target.params.waypointsLL[0];
+          tr.positionXY = engine.llToXY(resetLL);
+          tr.coord = resetLL.slice();
+          tr.waypointIndex = 0;
+          tr.battery = 88;
+          if (target.symbol !== "camera" && tr.payload !== null) {
+            tr.payload = Math.min(18, target.params.ratedPayload * 0.6);
+          }
+          tr.mode = "working";
+          target.observedTrail = [resetLL.slice()];
+          logEvent(
+            "relaunch",
+            `目标 ${target.id} 已回收至田头重新起飞`,
+            `已在 ${target.fieldCode} 田头更换满电电池（88%），恢复田内往返航线`,
+            target.id,
+            "ok"
+          );
+        }
       } else if (tr.mode === "resupply") {
         tr.holdTimerSec -= DT;
         tr.groundVelocity = { x: 0, y: 0 };
@@ -1130,41 +1228,68 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
           tr.payload = Math.max(0, +(tr.payload - 0.015 * DT).toFixed(2));
         }
 
-        // 抵达安全退避点后切换为安全悬停待命
-        if (isExiting && motion.remainingToTarget <= 8.5) {
+        // 抵达安全退避点（14 m 场坪半径）后切换为安全悬停待命
+        if (isExiting && motion.remainingToTarget <= 14) {
           tr.mode = "holding_safe";
           tr.groundSpeed = 0;
+          if (disp.stage === "cleared" && !Number.isFinite(disp.safeLandCountdownSec)) {
+            disp.safeLandCountdownSec = 30;
+          }
         }
 
-        // 强风偏航越界保护与低电回收机制：
-        // 若值守员未点击劝离，目标因空速上限不足（如 B 机 6.20 m/s < 6.8 m/s 阵风）被顺风吹离作业田中心超过阈值，
-        // 触发飞控越界迫降保护并回收至田头起降点重新投入往返作业，杜绝无限飘到几公里外的山区
+        // 强风偏航越界保护与低电迫降机制（方案 A）：
+        // 偏离作业区超过阈值或电量耗尽时，先在当前位置原地迫降停住（显示“已迫降 · 待回收” 8 秒），随后再由地面回收回田头复飞
         const driftFromAnchor = Math.hypot(
           tr.positionXY.x - target.params.anchorXY.x,
           tr.positionXY.y - target.params.anchorXY.y
         );
         if (!isExiting && (driftFromAnchor > target.params.maxDriftMeters || (tr.battery !== null && tr.battery <= 10.5))) {
           const exceededDrift = driftFromAnchor > target.params.maxDriftMeters;
-          const resetLL = target.params.startLL || target.params.waypointsLL[0];
-          tr.positionXY = engine.llToXY(resetLL);
-          tr.coord = resetLL.slice();
-          tr.waypointIndex = 0;
-          tr.mode = "resupply";
-          tr.holdTimerSec = 5;
-          // B 机无人干预越界回收后，换装满电（88%，可用空速 7.38 m/s > 6.8 m/s）即可在田内正常顶风折返往复作业
-          tr.resetToInitialLowBat = false;
-          target.observedTrail = [resetLL.slice()];
-          if (exceededDrift) {
+          if (!exceededDrift && engine.distanceToTrack(tr.positionXY, exposedSectionsXY, false) > 130) {
+            // 常规远离铁轨作业机低电时，直接在田头短暂换电补给
+            tr.mode = "resupply";
+            tr.holdTimerSec = 6;
+          } else {
+            tr.mode = "forced_landed";
+            tr.holdTimerSec = 8;
+            tr.groundVelocity = { x: 0, y: 0 };
+            tr.groundSpeed = 0;
+            tr.saturated = false;
             logEvent(
               "failsafe",
-              `目标 ${target.id} 触发越界保护回收`,
-              `强风下偏离作业区超过 ${target.params.maxDriftMeters} m，已降落回收至 ${target.fieldCode} 田头换电并恢复往返作业`,
+              `目标 ${target.id} 原地迫降 · 待回收`,
+              exceededDrift
+                ? `强风下偏离 ${target.fieldCode} 作业区超过 ${target.params.maxDriftMeters} m，已触发保护原地降落停桨`
+                : `电量降至安全底线，已触发低电保护原地降落停桨`,
               target.id,
               "warn"
             );
           }
         }
       }
+    }
+
+    // 处理已在安全退避点完成 30 秒留空倒计时并平稳降落完结的目标
+    if (landedToRemove.length > 0) {
+      for (const landedTarget of landedToRemove) {
+        state.targets.delete(landedTarget.id);
+        for (const p of state.plans) {
+          if (p.linkedTargetId === landedTarget.id) {
+            p.linkedTargetId = null;
+            if (p.status === "作业中") p.status = "已退避降落";
+          }
+        }
+        logEvent(
+          "landed",
+          `目标 ${landedTarget.id} 已在安全退避点降落`,
+          `已在${landedTarget.params.guideTargetName}平稳降落停机，移出在空监测列表`,
+          null,
+          "ok"
+        );
+      }
+      repredictAll(null);
+      recordHistorySnapshot(true);
+      notifyListeners();
     }
 
     // 每满 1.0 秒触发一次观测帧采集、核销证据判定、全队列滚动 60 秒预测及历史快照归档
@@ -1237,6 +1362,9 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
       if (target.prediction && target.prediction.ttc100 === null) {
         disp.stage = "cleared";
         disp.clearedSec = state.worldSec;
+        if (target.truth.mode === "holding_safe") {
+          disp.safeLandCountdownSec = 30;
+        }
         logEvent(
           "cleared",
           `目标 ${target.id} 风险已解除`,
@@ -1248,13 +1376,16 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
     }
   }
 
-  // 推进指定秒数（供 requestAnimationFrame 主循环或命令行批测试调用）
+  // 按真实流逝时间与倍速严格推进物理时钟（1× 对应 1:1 真实秒，2× 对应 2 倍速，5× 对应 5 倍速）
   function advanceTime(realDeltaSec) {
-    if (state.paused || state.reviewMode) return;
-    const simDelta = Math.min(2.5, Math.max(0, realDeltaSec) * state.speedMultiplier);
-    const steps = Math.max(1, Math.round(simDelta / DT));
-    for (let i = 0; i < steps; i++) {
+    if (state.paused) return;
+    const clampedReal = Math.min(0.5, Math.max(0, realDeltaSec));
+    state.simTimeRemainder += clampedReal * state.speedMultiplier;
+    let guard = 0;
+    while (state.simTimeRemainder >= DT - 1e-9 && guard < 40) {
       stepPhysicsSubTick();
+      state.simTimeRemainder = Math.max(0, state.simTimeRemainder - DT);
+      guard++;
     }
   }
 
@@ -1504,13 +1635,14 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
     return true;
   }
 
-  // 在「作业计划」页新增一条报备作业计划，并可选择立即升空进入「实时监测」
+  // 在「作业计划」页新增一条报备作业计划，并可选择立即升空进入「实时监测」（统一使用两位数编号如 #P-06、#P-10）
   function addFlightPlan({ fieldCode, pilotName, phone, uavModel, symbol = "sprayer", timeWindow = "09:00–10:30", windLimit = 6.5, launchNow = true }) {
     const field = fieldByCode.get(fieldCode) || { code: fieldCode, name: `地块 ${fieldCode}` };
     const idx = state.plans.length + 1;
+    const numStr = String(idx).padStart(2, "0");
     const plan = {
-      planId: `P-20261212-0${idx}`,
-      shortCode: `#P-0${idx}`,
+      planId: `P-20261212-${numStr}`,
+      shortCode: `#P-${numStr}`,
       fieldCode: field.code,
       fieldName: field.name,
       pilotName: pilotName || "新报备飞手",
@@ -1560,6 +1692,9 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
     state.snapshots.push(snap);
     if (state.snapshots.length > MAX_HISTORY_SNAPSHOTS) {
       state.snapshots.shift();
+      if (state.reviewMode && state.reviewSec !== null && state.snapshots.length > 0) {
+        state.reviewSec = Math.max(state.reviewSec, state.snapshots[0].worldSec);
+      }
     }
   }
 
@@ -1586,6 +1721,43 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
     state.reviewMode = false;
     state.reviewSec = null;
     notifyListeners();
+  }
+
+  // 根据任意地块代表坐标与当前实时列车运行表，动态计算未来 horizonSec 秒内同露头段列车通过时间窗
+  function computeFieldTrainWindow(coordLL, horizonSec = 60) {
+    if (!Array.isArray(coordLL) || coordLL.length < 2) return null;
+    const ptXY = engine.llToXY(coordLL);
+    const detail = engine.nearestOnTrackDetailed(ptXY, exposedSectionsXY, false);
+    let winStart = null;
+    let winEnd = null;
+    let trainCode = null;
+    let sectionName = null;
+
+    for (let s = 0; s <= horizonSec; s++) {
+      const trains = getTrainsAt(state.worldSec + s);
+      for (const tr of trains) {
+        if (tr.approaching || tr.inTunnel) continue;
+        if (tr.sectionIndex === detail.sectionIndex) {
+          const alongDist = Math.hypot(tr.xy.x - detail.point.x, tr.xy.y - detail.point.y);
+          if (alongDist <= 260) {
+            if (winStart === null) {
+              winStart = s;
+              trainCode = tr.code;
+              sectionName = tr.sectionName;
+            }
+            winEnd = s;
+            break;
+          }
+        }
+      }
+    }
+
+    if (winStart === null) return null;
+    return {
+      window: [winStart, Math.max(winStart + 4, winEnd)],
+      trainCode,
+      sectionName
+    };
   }
 
   // 克隆当前选中目标与环境风场快照，供「推演沙盘」页在不干扰实时监测的前提下做 A/B 变量对照
@@ -1810,6 +1982,7 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
     seekHistorySnapshot,
     exitReviewToLive,
     cloneSnapshotForSandbox,
+    computeFieldTrainWindow,
     getExposedSectionsXY: () => exposedSectionsXY,
     getFieldByCode: code => fieldByCode.get(code) || null
   };
