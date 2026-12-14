@@ -7,6 +7,7 @@
 
 # 离线瓦片、瓦片索引和高清拼接图留在本机
 /offline_map/
+/assets/images/17_tianditu_ref.png
 
 # Python 环境与缓存
 .venv/
