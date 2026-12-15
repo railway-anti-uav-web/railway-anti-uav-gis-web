@@ -4,6 +4,7 @@
 
 | 路径 | 直接请求体 | 返回 |
 | --- | --- | --- |
+| /engine/run | 场景时长、风、路线、计划和定时事件 | 逐秒 frames 和变化记录 events |
 | /performance | battery 百分数、payload 千克、baseSpeed 米每秒、ratedPayload 千克 | cap 可用空速上限，米每秒 |
 | /environment/wind | speed 非负米每秒、bearing 吹向度数，缺省 206 | 东向 x 和北向 y，米每秒 |
 | /environment/weather-slots | now 当天第 0 至 1439 分钟、wind 非负米每秒 | 天气表，18:00 后为空 |
@@ -46,7 +47,7 @@ work 请求先经 Pydantic 校验，再转换成 Vec2 和 Work，随后调用 [p
 
 ## 如何读接口代码
 
-[统一路由](routes.py) 分别加载 [作业与天气](work_routes.py)、[风险、列车与计划](phase3.py)、[空间计算](spatial_routes.py)。共享输入类型在 [schemas.py](schemas.py)。各模块在请求完成后均不保存演练世界。
+[统一路由](routes.py) 分别加载 [连续演练](engine_routes.py)、[作业与天气](work_routes.py)、[风险、列车与计划](phase3.py)、[空间计算](spatial_routes.py)。共享输入类型在 [schemas.py](schemas.py)。各模块在请求完成后均不保存演练世界。
 
 空间接口使用经纬度数组与米制点对象两种格式。下面的请求发到 POST /api/v1/spatial/field-route，返回中心距轨 44.5 米。
 
@@ -55,3 +56,16 @@ work 请求先经 Pydantic 校验，再转换成 Vec2 和 Work，随后调用 [p
 ~~~
 
 sectionsXY 的每条折线至少有两个点，按地表区段分开传。省略线路会沿用旧版 300 米示例值，不能用作实际距轨依据。算法、坐标单位与复用方式见 [空间模块](../../model_library/spatial/README.md)。
+
+## 连续演练
+
+POST /api/v1/engine/run 读取 [90 秒输入](../engine/example.json)，操作说明见 [引擎 README](../engine/README.md)。seconds 是 0 至 600 的整数，length 和 track 二选一。wind 包含 speed 和吹向 bearing，autoWeather 默认为 false。plans 和 events 各至多 100 条。每次请求重建演练，响应中的 frames 包含第 0 秒及最后一秒。
+
+| action | 除 at 整秒外的字段 |
+| --- | --- |
+| join、leave | 加入传 id、work 和可选 home，退出传 id 和 flightId。work 沿用单机字段，去掉独立风和时长 |
+| wind | speed 为 0 至 18 m/s，bearing 为吹向角。手动切风停止自动变风 |
+| delay、dispatch、restrict | 延后可传正数 delta，默认 20 秒。加开和变速无需额外参数 |
+| request、resolve | 改期传 planId、start、end，回执传 planId 和布尔值 accepted |
+
+结构或时间范围无效返回 422。回执业务结果看 events 中的 ok 和对应帧的 plans。当前接口不创建常驻会话。

@@ -16,8 +16,8 @@ def step_kinematics(position: Vec2, desired: Vec2, wind: Vec2, cap: float) -> Mo
 
 
 def initial_state(work: Work) -> State:
-    """每次独立计算从第一航点起步，初始索引为零。"""
-    return State(work.points[0], 0, initial_job(work))
+    """从起飞点建立状态，初始目标为航点列表的第一个点。"""
+    return State(work.origin, 0, initial_job(work))
 
 
 def advance_route(work: Work, state: State, wind: Vec2) -> tuple[State, Motion]:

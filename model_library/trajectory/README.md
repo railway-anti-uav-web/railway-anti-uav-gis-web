@@ -5,7 +5,7 @@
 ## 输入输出
 
 - `step_kinematics(position, desired, wind, cap)` 输入米制位置、期望对地速度、风矢量和空速上限，返回 Motion。
-- `initial_state(work)` 从首点初始化。`advance_route(work, state, wind)` 返回下一份 State 及 Motion。状态包含任务阶段和目标索引。
+- `initial_state(work)` 从 work.origin 初始化，起飞点可与第一个作业航点不同。`advance_route(work, state, wind)` 返回下一份 State 及 Motion。状态包含任务阶段和目标索引。
 - `predict(work, wind, seconds=60, state=None)` 用同一个步进函数生成 Frame 列表。可提供相同任务的已有快照，省略则从起点开始。时间相对本轮计算，风在该次调用内固定。
 
 ## 单步计算

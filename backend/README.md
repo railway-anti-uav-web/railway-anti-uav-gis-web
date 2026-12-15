@@ -35,4 +35,4 @@ Get-Content -Encoding utf8 backend/example.jsonl | node backend/model.cjs
 
 - [main.py](main.py) 创建应用、挂载路由、提供健康检查。无启动时的仿真副作用。另一个 FastAPI 工程只需引入 [api](api/README.md) 的 router 并明确前缀。
 - [模型库](../model_library/README.md) 只要求 Python 标准库，可不带 Web 层导入。当前 work 为单架次、固定风、给定航点的独立试算。状态由每个请求创建并随请求结束丢弃。
-- [后续目录](../docs/README.md) 未加载进服务。旧 Node 的 work、classify、advise 均有 Python 入口。列车与回执入口在 [phase3.py](api/phase3.py)，田内航线和距离查询在 [spatial_routes.py](api/spatial_routes.py)。尚无数据库、WebSocket、平台通信或实际监测接入。
+- [连续引擎](engine/README.md) 通过 POST /api/v1/engine/run 独立运行。旧 Node 的 work、classify、advise 均有 Python 入口。列车与回执入口在 [phase3.py](api/phase3.py)，田内航线和距离查询在 [spatial_routes.py](api/spatial_routes.py)。尚无数据库、WebSocket、平台通信或实际监测接入。

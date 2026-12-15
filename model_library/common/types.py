@@ -20,7 +20,7 @@ ZERO = Vec2(0.0, 0.0)
 
 @dataclass(frozen=True, slots=True)
 class Work:
-    """不随时间改变的任务初值，首点为原 work 模式的家点。"""
+    """任务初值。网页架次可独立指定起飞点，旧 work 输入仍默认从首个航点开始。"""
 
     symbol: Symbol
     points: tuple[Vec2, ...]
@@ -29,6 +29,12 @@ class Work:
     base_speed: float
     rated_payload: float
     speed: float
+    home: Vec2 | None = None
+
+    @property
+    def origin(self) -> Vec2:
+        """起飞和返航使用同一位置，不能把第一个作业目标误当作起飞点。"""
+        return self.home if self.home is not None else self.points[0]
 
 
 @dataclass(frozen=True, slots=True)

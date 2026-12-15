@@ -6,7 +6,9 @@
 
 面向合武铁路三河站—大杨家坳走廊（约 5–10 km 尺度）的低空无人机持续实时监测、滚动 60 秒轨迹快进预测与辅助决策演示前端。本地演练可双击打开，部分模型也可独立用 Node 运行。TokSim 接口尚待核实。
 
-## Python 重构 · 第 1 至 3 阶段
+## Python 重构 · 第 4.1、4.2 阶段
+
+[连续仿真引擎与样例](backend/engine/README.md) · [待改问题与验收清单](docs/04_待改问题与验收清单.md)
 
 [阶段进度与修改清单](docs/03_阶段进度与修改清单.md) · [三个界面分工与数据流](docs/02_三个界面分工与数据流.md) · [迁移与代码修改说明](docs/01_Python迁移与代码修改说明.md)
 
@@ -26,7 +28,7 @@
 | [railway](model_library/railway/train_model.py) | [车序、变速与逐秒时刻表](model_library/railway/README.md) |
 | [decision](model_library/decision/decision_model.py) | [作业改期、占用和回执复核](model_library/decision/README.md) |
 
-以 `ca6ba17` 的 JS 为对照。Python 可独立执行上述计算，网页仍使用原 JS。田块航线已有独立 Python 实现，完整滚动预测与多机时钟仍由网页维护。下文介绍现有网页与 Node 版本。
+以 `ca6ba17` 的 JS 为对照。Python 可独立执行上述计算，网页仍使用原 JS。田块航线已有独立 Python 实现，Python 已有独立多机时钟。网页仍用自己的时钟和滚动预测，尚未接入后端。下文介绍现有网页与 Node 版本。
 
 ## 1. 核心架构与设计原则
 

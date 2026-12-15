@@ -26,12 +26,30 @@ class PerformanceInput(Input):
     ratedPayload: Positive
 
 
-class WorkInput(PerformanceInput):
-    """对应 backend/model.cjs 的 work.input，沿用相同数值范围。"""
+class TaskInput(PerformanceInput):
+    """定义各架次独立的机型、作业点和速度。风及时间由调用入口分配。"""
 
     symbol: Symbol
     points: list[Pair] = Field(min_length=2, max_length=200)
     speed: Positive
+
+    @model_validator(mode="after")
+    def check_load(self) -> Self:
+        """普通作业与原入口一致，拒绝超过额定值的初始载荷。"""
+        if self.payload > self.ratedPayload:
+            raise ValueError("初始载荷超过额定载荷")
+        return self
+
+    def task(self, home: Pair | None = None) -> Work:
+        """组装只读任务对象，单机接口默认使用首航点，世界接口可另指定起飞点。"""
+        return Work(self.symbol, tuple(p.vector() for p in self.points), self.battery,
+                    self.payload, self.baseSpeed, self.ratedPayload, self.speed,
+                    home.vector() if home else None)
+
+
+class WorkInput(TaskInput):
+    """保留旧版单机输入格式，包括独立风矢量和运行时长。"""
+
     wind: Pair
     seconds: int = Field(ge=1, le=600)
 
@@ -40,13 +58,6 @@ class WorkInput(PerformanceInput):
     def integral_seconds(cls, value: object) -> object:
         """JS 的 Number.isInteger 也接受 2.0，仍拒绝小数秒、字符串和布尔值。"""
         return int(value) if isinstance(value, float) and value.is_integer() else value
-
-    @model_validator(mode="after")
-    def check_load(self) -> Self:
-        """普通作业与原入口一致，拒绝超过额定值的初始载荷。"""
-        if self.payload > self.ratedPayload:
-            raise ValueError("初始载荷超过额定载荷")
-        return self
 
 
 class WindInput(Input):
@@ -84,6 +95,4 @@ def weather(spec: WeatherInput) -> list[WeatherSlot]:
 @router.post("/work")
 def work(spec: WorkInput) -> list[Frame]:
     """将单架次的航点、初始资源和风矢量传给轨迹模型，返回逐秒作业状态。"""
-    task = Work(spec.symbol, tuple(p.vector() for p in spec.points), spec.battery,
-                spec.payload, spec.baseSpeed, spec.ratedPayload, spec.speed)
-    return predict(task, spec.wind.vector(), spec.seconds)
+    return predict(spec.task(), spec.wind.vector(), spec.seconds)

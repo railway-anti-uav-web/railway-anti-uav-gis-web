@@ -1,0 +1,24 @@
+{
+  "seconds": 90,
+  "length": 3800,
+  "wind": {"speed": 3.2, "bearing": 175},
+  "plans": [
+    {"planId":"P-04","status":"待飞","timeWindow":"08:40–10:10","windLimit":6,"fieldCode":"田一","pilotName":"甲"}
+  ],
+  "events": [
+    {"at":0,"action":"join","id":"A","home":{"x":0,"y":0},
+     "work":{"symbol":"sprayer","points":[{"x":240,"y":0},{"x":240,"y":20},{"x":0,"y":20}],
+             "battery":78,"payload":12,"ratedPayload":30,"baseSpeed":9,"speed":3}},
+    {"at":0,"action":"join","id":"D",
+     "work":{"symbol":"cargo","points":[{"x":0,"y":200},{"x":100,"y":200}],
+             "battery":72,"payload":22,"ratedPayload":30,"baseSpeed":10,"speed":4}},
+    {"at":20,"action":"delay","delta":20},
+    {"at":30,"action":"wind","speed":6.8,"bearing":206},
+    {"at":31,"action":"request","planId":"P-04","start":"10:20","end":"11:50"},
+    {"at":35,"action":"resolve","planId":"P-04","accepted":true},
+    {"at":40,"action":"join","id":"C",
+     "work":{"symbol":"camera","points":[{"x":0,"y":120},{"x":10,"y":120}],
+             "battery":80,"payload":0,"ratedPayload":1,"baseSpeed":14,"speed":3}},
+    {"at":50,"action":"wind","speed":6.8,"bearing":25}
+  ]
+}

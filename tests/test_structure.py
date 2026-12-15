@@ -12,7 +12,7 @@ class PackageStructure(unittest.TestCase):
 
     def test_init_exports(self):
         """包入口只能有说明、导入和静态的 __all__ 名单。"""
-        for root in (ROOT / "model_library", ROOT / "backend" / "api"):
+        for root in (ROOT / "model_library", ROOT / "backend" / "api", ROOT / "backend" / "engine"):
             for file in root.rglob("__init__.py"):
                 tree = ast.parse(file.read_text(encoding="utf8"))
                 self.assertTrue(ast.get_docstring(tree), str(file))
@@ -25,7 +25,7 @@ class PackageStructure(unittest.TestCase):
 
     def test_documentation(self):
         """每个实现包必须有 README，每个模块、类和函数都必须带中文用途说明。"""
-        for root in (ROOT / "model_library", ROOT / "backend" / "api"):
+        for root in (ROOT / "model_library", ROOT / "backend" / "api", ROOT / "backend" / "engine"):
             for file in root.rglob("*.py"):
                 self.assertTrue((file.parent / "README.md").is_file(), str(file))
                 tree = ast.parse(file.read_text(encoding="utf8"))

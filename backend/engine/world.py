@@ -1,0 +1,152 @@
+"""把作业、风场、班次与计划放进同一场连续演练。外部驱动时钟，每整秒归档一帧。"""
+
+from collections import deque
+from copy import copy, deepcopy
+from math import floor, isfinite
+
+from model_library.common import Work
+from model_library.environment import wind_preset, wind_vector
+from model_library.railway import Schedule, Track
+from model_library.trajectory import advance_route
+
+from .clock import Clock, STEPS_PER_SECOND
+from .fleet import Fleet, Step
+from .plans import PlanBook
+
+
+class World:
+    """一场演练拥有独立时钟、活动架次、班次、计划和历史，不在模块内保存全局场景。"""
+
+    def __init__(self, length: float, *, track: Track | None = None, speed: float = 0,
+                 bearing: float = 206, auto_weather: bool = False, plans: list[dict] | None = None,
+                 step: Step = advance_route):
+        """用线路长度或三段折线建立班次队列。飞机可在起始时刻和运行中动态加入。"""
+        self.clock = Clock()
+        self.fleet = Fleet(step)
+        self.rail = Schedule(length, track)
+        self.plans = PlanBook(plans or [])
+        self.auto_weather = auto_weather
+        self._weather_index = 0
+        self._history = deque(maxlen=300)
+        self._events = deque(maxlen=80)
+        self._seq = 0
+        self._wind(speed, bearing)
+        self._archive()
+
+    def _wind(self, speed: float, bearing: float) -> None:
+        """按页面规则限制风速并将吹向归一化，所有目标共用相同的东、北分量。"""
+        if not isfinite(speed) or not isfinite(bearing):
+            raise ValueError("风速和风向必须为有限数")
+        self.speed = min(18, max(0, speed))
+        self.bearing = floor(bearing + 0.5) % 360
+        self._vector = wind_vector(self.speed, self.bearing)
+        self.plans.refresh_wind(self.speed)
+
+    def _log(self, action: str, **fields) -> None:
+        """用单调事件序号区分同一时刻发生的多个输入，保留最近 80 条。"""
+        self._seq += 1
+        self._events.append({"eventId": self._seq, "at": self.clock.seconds, "action": action, **fields})
+
+    def apply(self, action: str, **values) -> dict:
+        """在当前时刻应用一次外部事件，返回事件回执。事件不会额外推进世界时间。"""
+        now = self.clock.seconds
+        if action == "wind":
+            self._wind(values["speed"], values["bearing"])
+            self.auto_weather = False
+            self._log(action, speed=self.speed, bearing=self.bearing)
+        elif action == "join":
+            key, work = values["id"], values["work"]
+            if not isinstance(work, Work):
+                raise ValueError("入场需要 Work 任务对象")
+            number = self.fleet.join(key, work)
+            self._log(action, id=key, flightId=number)
+        elif action == "leave":
+            self.fleet.leave(values["id"], values["flightId"])
+            self._log(action, id=values["id"], flightId=values["flightId"])
+        elif action == "delay":
+            delta = values.get("delta", 20)
+            if not isfinite(delta) or delta <= 0:
+                raise ValueError("延后秒数必须为正")
+            self.rail.delay(now, delta)
+            self._log(action, delta=delta)
+        elif action in ("dispatch", "restrict"):
+            if action == "dispatch":
+                self.rail.dispatch(now)
+            else:
+                self.rail.restrict(now)
+            self._log(action)
+        elif action in ("request", "resolve"):
+            key = values.pop("planId")
+            ok = self.plans.change(key, self.clock.label, self.speed, action=action, **values)
+            self._log(action, planId=key, ok=ok)
+        else:
+            raise ValueError("未知演练事件")
+        # 同秒的连续操作只更新本秒帧；已过秒的历史不随新输入改写。
+        if self.clock.ticks % STEPS_PER_SECOND == 0:
+            self._archive()
+        return self._events[-1].copy()
+
+    def _advance(self, ticks: int) -> None:
+        """每个 0.1 秒先推进作业，整秒时统一更新列车队列、分时风场和历史记录。"""
+        for _ in range(ticks):
+            self.clock.ticks += 1
+            for change in self.fleet.advance(self._vector):
+                self._log(**change)
+            if self.clock.ticks % STEPS_PER_SECOND:
+                continue
+            now = self.clock.ticks // STEPS_PER_SECOND
+            self.rail.ensure(now)
+            if self.auto_weather and now % 30 == 0:
+                # 在这一秒运动结束后切风。新风从下一物理步开始影响位置。
+                self._wind(*wind_preset(self._weather_index))
+                self._weather_index += 1
+                self._log("autoWeather", speed=self.speed, bearing=self.bearing)
+            self._archive()
+
+    def advance_time(self, elapsed: float) -> None:
+        """交互模式按真实帧间隔运行，受暂停、倍速、累积余量和卡顿上限约束。"""
+        self._advance(self.clock.consume_elapsed(elapsed))
+
+    def step_seconds(self, seconds: float = 1) -> None:
+        """离线精确步进，对应 JS stepSeconds，显式调用时不受播放暂停和倍速影响。"""
+        if not isfinite(seconds) or seconds < 0:
+            raise ValueError("推进时间必须为非负有限值")
+        self._advance(floor(seconds * STEPS_PER_SECOND + 0.5))
+
+    def snapshot(self) -> dict:
+        """将同一时刻的风、架次、列车、计划和最新事件编号合为一帧，返回独立副本。"""
+        return {**self.rail.snapshot(self.clock.seconds), "clock": self.clock.label,
+                "wind": {"speed": self.speed, "bearing": self.bearing},
+                "autoWeather": self.auto_weather, "targets": self.fleet.snapshot(),
+                "plans": deepcopy(self.plans.rows), "lastEventId": self._seq}
+
+    def _archive(self) -> None:
+        """保存最近 300 个整秒。外部输入和自动时钟不得重复占用同一秒的历史槽位。"""
+        frame = self.snapshot()
+        if self._history and self._history[-1]["worldSec"] == self.clock.seconds:
+            self._history[-1] = frame
+        else:
+            self._history.append(frame)
+
+    def history_at(self, second: int) -> dict | None:
+        """仅返回命中的整秒副本。未归档或已淘汰的时刻返回 None，不移动时钟。"""
+        return next((deepcopy(frame) for frame in self._history if frame["worldSec"] == second), None)
+
+    def events_after(self, event_id: int = 0) -> list[dict]:
+        """按发生顺序取出尚在近期缓存中的事件，调用方以事件编号去重。"""
+        return [event.copy() for event in self._events if event["eventId"] > event_id]
+
+    def preview(self, seconds: int = 60) -> dict:
+        """复制本轮状态做短时试算，保留风场和班次演进。只返回副本的整秒状态。"""
+        if type(seconds) is not int or not 1 <= seconds <= 60:
+            raise ValueError("预览时长应为 1 至 60 整秒")
+        # 副本不需要上一次的历史和事件。避免随主场景运行时长增加复制成本。
+        branch = copy(self)
+        branch._history = deque(maxlen=self._history.maxlen)
+        branch._events = deque(maxlen=self._events.maxlen)
+        branch = deepcopy(branch)
+        frames = []
+        for _ in range(seconds):
+            branch.step_seconds()
+            frames.append(branch.snapshot())
+        return {"sourceSec": self.clock.seconds, "frames": frames}

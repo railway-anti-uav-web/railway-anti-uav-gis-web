@@ -77,10 +77,11 @@ Set-Location -LiteralPath 'D:\铁路反无\railway-anti-uav-gis-web'
 .\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ~~~
 
-访问 [服务状态](http://127.0.0.1:8000/health) 和 [接口清单](http://127.0.0.1:8000/docs)。目前有 11 个计算接口和 1 个健康检查。请求中字段、单位和示例见 [接口 README](../backend/api/README.md)。交互文档的显示资源可能需要联网。独立模型计算和测试不需要下载地图。
+访问 [服务状态](http://127.0.0.1:8000/health) 和 [接口清单](http://127.0.0.1:8000/docs)。第 4 阶段加入 [连续演练引擎](../backend/engine/README.md) 后有 12 个计算接口和 1 个健康检查。请求中字段、单位和示例见 [接口 README](../backend/api/README.md)。交互文档的显示资源可能需要联网。独立模型计算和测试不需要下载地图。
 
 | 接口分组 | 路径，统一加 `/api/v1` 前缀 | 不能据此推断的能力 |
 | --- | --- | --- |
+| 连续演练 | `/engine/run` | 单次批量运行，尚未向网页持续推送 |
 | 作业与环境 | `/performance`、`/work`、`/environment/wind`、`/environment/weather-slots` | 单架次试算不会让全场时钟持续走动 |
 | 空间 | `/spatial/field-route`、`/spatial/nearest` | 田界与线路需要调用方提供，候选田几何没有经过现场测绘验证 |
 | 列车 | `/railway/sequence`、`/railway/run` | 一次调用的队列不会自动加入网页 |

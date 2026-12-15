@@ -47,7 +47,7 @@ def near(position: Vec2, point: Vec2, speed: float) -> bool:
 def advance_job(work: Work, state: State) -> tuple[Job, Action]:
     """按落地、等待、资源不足、返航、普通航点的既定优先级计算。"""
     job, position, index = state.job, state.position, state.index
-    home = work.points[0]
+    home = work.origin
     if job.phase == "落地":
         return job, Action(stopped=True)
     if job.wait > 0:
