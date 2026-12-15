@@ -6,6 +6,8 @@ from math import floor, isfinite
 
 from model_library.common import Work
 from model_library.environment import wind_preset, wind_vector
+from model_library.forecast import predict_60s
+from model_library.risk import classify
 from model_library.railway import Schedule, Track
 from model_library.trajectory import advance_route
 
@@ -58,7 +60,7 @@ class World:
             key, work = values["id"], values["work"]
             if not isinstance(work, Work):
                 raise ValueError("入场需要 Work 任务对象")
-            number = self.fleet.join(key, work)
+            number = self.fleet.join(key, work, registered=values.get("registered", True))
             self._log(action, id=key, flightId=number)
         elif action == "leave":
             self.fleet.leave(values["id"], values["flightId"])
@@ -135,6 +137,28 @@ class World:
     def events_after(self, event_id: int = 0) -> list[dict]:
         """按发生顺序取出尚在近期缓存中的事件，调用方以事件编号去重。"""
         return [event.copy() for event in self._events if event["eventId"] > event_id]
+
+    def forecast(self) -> dict:
+        """按调用时刻重算所有活动架次。共用同一列车序列，结果独立于历史与后续事件。"""
+        track = self.rail.track
+        if track is None:
+            raise ValueError("距轨预测需要 track，只有线路长度无法定位")
+        now = self.clock.seconds
+        trains = [self.rail.trains_at(now + offset) for offset in range(61)]
+        targets = []
+        for name, flight in self.fleet.active.items():
+            state, work = flight.state, flight.work
+            # 未报备目标的资源量属于模拟估计，同样随作业消耗，不能每次预测都恢复到起飞值。
+            pred = predict_60s(work, state, self._vector, track.exposed_sections, trains,
+                               source_sec=now, step=self.fleet.step)
+            section = track.exposed_names[pred["secSamples"][0]["sectionIndex"]]
+            risk = classify(pred=pred, disp={"stage": "idle"}, registered=flight.registered,
+                            sectionName=section)
+            targets.append({"id": name, "flightId": flight.flight_id, "registered": flight.registered,
+                            "resourceSource": "simulation" if flight.registered else "assumed",
+                            "prediction": pred, "risk": risk})
+        return {"sourceSec": now, "wind": {"speed": self.speed, "bearing": self.bearing},
+                "targets": targets}
 
     def preview(self, seconds: int = 60) -> dict:
         """复制本轮状态做短时试算，保留风场和班次演进。只返回副本的整秒状态。"""

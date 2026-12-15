@@ -1,4 +1,4 @@
-# 连续仿真引擎｜第 4.1、4.2 阶段
+# 连续仿真引擎｜第 4.3 阶段
 
 这一轮让同一个 Python 对象持续管理时钟、飞机、列车、计划和风场。浏览器仍用原 JS。直接创建 World 可以一直推进，HTTP 批量调用最多 600 秒，请求之间互相独立。
 
@@ -21,7 +21,7 @@
 - 第 30 秒切风时，先用旧风走到 30.0 秒，再应用新风。新风从 30.1 秒的运动开始影响位置。autoWeather 打开时每 30 秒切换一次，手动设风会关闭自动变风。按吹去方向输入角度，0° 向北，90° 向东。
 - 起飞点 home 和作业航点 points 可以不同，未提供 home 时沿用第一个航点。旅拍完成后退出，补给复飞则保留目标 id 并换发 flightId。新场景从 1 开始编号。同名目标退出时须同时匹配架次。
 - 同秒输入按数组顺序执行，更新本秒快照，过去秒不变。history_at 返回最近 300 个整秒内的历史副本，未命中返回 None。events_after 可查询最近 80 条事件，批量重放过程中逐秒收集完整结果。
-- preview 在当前状态的独立副本推进 1 至 60 秒，包含已生效的班次和自动天气规则。它不知道将来尚未输入的手动操作。返回 sourceSec 与未来帧，尚未生成逐秒风险摘要，也未改动风险规则。
+- preview 在当前状态的独立副本推进 1 至 60 秒，包含已生效的班次和自动天气规则。它不知道将来尚未输入的手动操作。返回 sourceSec 与未来帧，供整场演练预览。
 
 ## 3. 在 Python 中检查一场演练
 
@@ -73,6 +73,32 @@ $result.frames[52].targets
 
 作业台账、外部加入的架次目前分开维护。计划确认没有自动生成起飞事件。临时加入采用显式事件，网页随机抽田、外部 UOM、真实天气、持久化和浏览器订阅均未迁入这一轮。
 
-## 5. 迁移到其他工程
+## 5. 从指定时刻看未来 60 秒
+
+World.forecast() 以调用时的风和班次重算当前所有活动架次，随后调用现有分级函数。它与 preview 的区别在于 forecast 固定当前风，preview 会执行已启用的自动天气变化。两者都不会改写已发生的轨迹。每秒调用一次 forecast 即为逐秒滚动，暂停时仍可在同一秒改风重算。批量接口由 forecastAt 指定想查看的秒数，返回值与历史帧分开放置。
+
+下面用 [合成线路样例](forecast.json) 只改第 30 秒的风向，比较两次输出。运行目录为仓库根目录，使用装有 FastAPI 的项目虚拟环境。
+
+~~~python
+import json
+from pathlib import Path
+from backend.api.engine_routes import Scenario, run
+
+args = json.loads(Path("backend/engine/forecast.json").read_text(encoding="utf8"))
+for bearing in (25, 206):
+    args["events"][1]["bearing"] = bearing
+    frame = run(Scenario.model_validate(args))["forecasts"][1]
+    target = frame["targets"][0]
+    p = target["prediction"]
+    print(frame["sourceSec"], bearing, p["currentDist"], p["minDist"], p["ttc100"], target["risk"]["rank"])
+~~~
+
+该合成样例两次当前距轨均为 121.0 米。25° 时最近 121.0 米，未进入 100 米带，一级。206° 时最近 18.9 米，12.0 秒后进入 100 米带，四级。此样例与下面的原网页场景初始航线不同。
+
+[网页对照测试](../../tests/test_forecast.py) 另用原 JS 阵风场景。在第 30 秒将风速保持在 6.8 m/s，B 机当前距轨均为 119.1 米。25° 时最近 119.1 米，一级。206° 时最近 96.5 米，53.9 秒后入带，三级。另在第 60 秒只将待进段班次延后 80 秒，B 机预测航迹保持不变，交叠消失，等级从四级变为三级。
+
+[预测模块](../../model_library/forecast/README.md) 只返回普通作业的预测。World 按当前观测有效、处置阶段 idle 调用 classify，risk.reasons 只含首条分级原因。回执对架次行为的影响及后续复核另列入第 4.4 阶段。
+
+## 6. 迁移到其他工程
 
 保留 backend/engine、backend/__init__.py 和 model_library 的包结构即可脱离 FastAPI 使用。由宿主调用 advance_time 或 step_seconds 二选一推进，保持时钟唯一。引擎按米、秒、千克和电量百分数收发数据，坐标投影由调用方选择。更换业务模型时通过模块接口或单步函数替换，先跑 [原 JS 对照](../../tests/test_engine.py)。[待改清单](../../docs/04_待改问题与验收清单.md) 单列需要改变规则的事项。

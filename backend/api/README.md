@@ -4,7 +4,7 @@
 
 | 路径 | 直接请求体 | 返回 |
 | --- | --- | --- |
-| /engine/run | 场景时长、风、路线、计划和定时事件 | 逐秒 frames 和变化记录 events |
+| /engine/run | 场景时长、风、路线、计划和定时事件 | 逐秒 frames、变化记录 events 和按需返回的 forecasts |
 | /performance | battery 百分数、payload 千克、baseSpeed 米每秒、ratedPayload 千克 | cap 可用空速上限，米每秒 |
 | /environment/wind | speed 非负米每秒、bearing 吹向度数，缺省 206 | 东向 x 和北向 y，米每秒 |
 | /environment/weather-slots | now 当天第 0 至 1439 分钟、wind 非负米每秒 | 天气表，18:00 后为空 |
@@ -63,9 +63,17 @@ POST /api/v1/engine/run 读取 [90 秒输入](../engine/example.json)，操作�
 
 | action | 除 at 整秒外的字段 |
 | --- | --- |
-| join、leave | 加入传 id、work 和可选 home，退出传 id 和 flightId。work 沿用单机字段，去掉独立风和时长 |
+| join、leave | 加入传 id、work 和可选 home、registered（默认 true），退出传 id 和 flightId。work 沿用单机字段，去掉独立风和时长 |
 | wind | speed 为 0 至 18 m/s，bearing 为吹向角。手动切风停止自动变风 |
 | delay、dispatch、restrict | 延后可传正数 delta，默认 20 秒。加开和变速无需额外参数 |
 | request、resolve | 改期传 planId、start、end，回执传 planId 和布尔值 accepted |
+
+### 获取滚动预测
+
+参考 [合成线路样例](../engine/forecast.json)。请求使用 track，增加 forecastAt 整秒数组。服务按时间去重排序，在当秒事件全部生效后返回 forecasts。省略或传空数组时仍只返回 frames 和 events。仅提供 length 无法计算距轨，申请预测会返回 422。
+
+每份结果含 sourceSec、wind、targets。目标含 id、flightId、registered、resourceSource、prediction、risk。resourceSource 为 simulation 或 assumed，分别表示作业模拟值和未报备目标的估计值。预测字段见 [计算说明](../../model_library/forecast/README.md)。最后一秒仍可向前预测完整 60 秒。
+
+批量接口的计算量上限按每个请求时刻之前及当秒的累计 join 数求和，最多 601 架次，乘以两段露头折线总边数最多 12000。已退出目标也计入这个保守估计。超过上限可保留原事件表，拆分预测时刻分批请求。直接调用 World.forecast() 没有这项批量限制。
 
 结构或时间范围无效返回 422。回执业务结果看 events 中的 ok 和对应帧的 plans。当前接口不创建常驻会话。

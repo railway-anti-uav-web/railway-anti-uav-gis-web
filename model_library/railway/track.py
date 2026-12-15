@@ -28,10 +28,15 @@ class Track:
         """按西段、短隧、东段顺序累计；小于 0.5 米的边按原代码跳过。"""
         self.edges = []
         total = 0.0
+        exposed, names = [], []
         for line, index, name in ((westExposedLine, 0, "桥西露头段"),
                                   (tunnelExemptLine, -1, "大杨家坳短隧"),
                                   (exposedRailwayLine, 1, "高墩桥—三河站露头段")):
-            points = list(map(ll_to_xy, line))
+            points = tuple(map(ll_to_xy, line))
+            # 距轨算法沿用原折线及编号，不能把短隧或列车里程表的短边过滤带入风险计算。
+            if index >= 0:
+                exposed.append(points)
+                names.append(name)
             for a, b in zip(points, points[1:]):
                 length = magnitude(b.x - a.x, b.y - a.y)
                 if length < 0.5:
@@ -42,6 +47,8 @@ class Track:
         if not self.edges:
             raise ValueError("无有效铁路折线")
         self.length = total
+        self.exposed_sections = tuple(exposed)
+        self.exposed_names = tuple(names)
 
     def sample(self, distance: float) -> dict:
         """线性插值，交界点属于前一条边，方位为从北顺时针量取的度数。"""

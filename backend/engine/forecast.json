@@ -1,0 +1,17 @@
+{
+  "seconds": 31,
+  "track": {
+    "westExposedLine": [[31.2702, 115.1978], [31.2702, 115.2128]],
+    "tunnelExemptLine": [[31.2702, 115.2128], [31.2702, 115.2148]],
+    "exposedRailwayLine": [[31.2702, 115.2148], [31.2702, 115.2278]]
+  },
+  "wind": {"speed": 6.8, "bearing": 25},
+  "forecastAt": [29, 30, 31],
+  "events": [
+    {"at": 0, "action": "join", "id": "B", "work": {
+      "symbol": "sprayer", "points": [{"x": -100, "y": 120}, {"x": 350, "y": 120}],
+      "battery": 21, "payload": 18, "baseSpeed": 9, "ratedPayload": 30, "speed": 3
+    }},
+    {"at": 30, "action": "wind", "speed": 6.8, "bearing": 206}
+  ]
+}

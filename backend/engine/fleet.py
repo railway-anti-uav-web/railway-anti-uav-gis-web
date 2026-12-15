@@ -16,6 +16,7 @@ class Flight:
     flight_id: int
     work: Work
     state: State
+    registered: bool = True
 
     def display(self, target_id: str) -> dict:
         """把内部快照转换为一架飞机在当前秒的可序列化记录，保留计算精度。"""
@@ -34,7 +35,7 @@ class Fleet:
         self._serial = 0
         self.step = step
 
-    def join(self, target_id: str, work: Work) -> int:
+    def join(self, target_id: str, work: Work, *, registered: bool = True) -> int:
         """从任务起飞点入场，活动编号不得覆盖。返回本次架次编号。"""
         if not target_id.strip() or target_id in self.active:
             raise ValueError("目标编号为空或已经在场")
@@ -42,7 +43,7 @@ class Fleet:
             raise ValueError("作业航点不能少于两个")
         state = initial_state(work)
         self._serial += 1
-        self.active[target_id] = Flight(self._serial, work, state)
+        self.active[target_id] = Flight(self._serial, work, state, registered)
         return self._serial
 
     def leave(self, target_id: str, flight_id: int) -> None:
@@ -67,7 +68,7 @@ class Fleet:
                 self._serial += 1
                 work = replace(flight.work, battery=state.job.battery, payload=state.job.payload)
                 fresh = replace(initial_state(work), position=state.position)
-                self.active[name] = Flight(self._serial, work, fresh)
+                self.active[name] = Flight(self._serial, work, fresh, flight.registered)
                 changes.append({**key, "action": "restart", "newFlightId": self._serial})
                 continue
             self.active[name] = replace(flight, state=state)

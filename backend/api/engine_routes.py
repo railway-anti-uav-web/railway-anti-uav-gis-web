@@ -27,6 +27,7 @@ class Join(Timed):
     action: Literal["join"]
     id: str = Field(min_length=1)
     work: TaskInput
+    registered: bool = True
     home: Pair | None = None
 
 
@@ -88,6 +89,7 @@ class Scenario(Input):
     track: Geometry | None = None
     wind: WindInput
     autoWeather: bool = False
+    forecastAt: list[Annotated[int, Field(ge=0)]] = Field(default_factory=list, max_length=601)
     plans: list[Plan] = Field(default_factory=list, max_length=100)
     events: list[Event] = Field(default_factory=list, max_length=100)
 
@@ -98,6 +100,17 @@ class Scenario(Input):
             raise ValueError("提供 length 或 track 其中一项")
         if any(event.at > self.seconds for event in self.events):
             raise ValueError("事件超出时间范围")
+        if self.forecastAt:
+            if self.track is None:
+                raise ValueError("forecastAt 需要 track 提供铁路位置")
+            if max(self.forecastAt) > self.seconds:
+                raise ValueError("预测起点超过演练时长")
+            # 估算本次最多外推的架次数。重复秒去重，离场及作业结束可能使实际量更小。
+            count = sum(e.at <= t for t in set(self.forecastAt) for e in self.events if isinstance(e, Join))
+            edges = sum(max(0, len(line) - 1) for line in (
+                self.track.westExposedLine, self.track.exposedRailwayLine))
+            if count > 601 or count * edges > 12000:
+                raise ValueError("单次预测计算量过大，请拆分 forecastAt 时刻")
         return self
 
 
@@ -112,9 +125,10 @@ def run(spec: Scenario) -> dict:
         events = []
         for item in spec.events:
             if isinstance(item, Join):
-                events.append(dict(at=item.at, action=item.action, id=item.id, work=item.work.task(item.home)))
+                events.append(dict(at=item.at, action=item.action, id=item.id, work=item.work.task(item.home),
+                                   registered=item.registered))
             else:
                 events.append(item.model_dump())
-        return replay(world, spec.seconds, events)
+        return replay(world, spec.seconds, events, forecast_at=spec.forecastAt)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
