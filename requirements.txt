@@ -1,0 +1,5 @@
+# 本地 Python 3.12 环境验证的依赖。HTTPX 用于离线接口测试。
+fastapi==0.168.1
+pydantic==2.14.4
+uvicorn==0.57.0
+httpx==0.28.1

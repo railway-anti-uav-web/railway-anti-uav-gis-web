@@ -4,6 +4,22 @@
 
 面向合武铁路三河站—大杨家坳走廊（约 5–10 km 尺度）的低空无人机持续实时监测、滚动 60 秒轨迹快进预测与辅助决策演示前端。本地演练可双击打开，部分模型也可独立用 Node 运行。TokSim 接口尚待核实。
 
+## Python 重构 · 第 1、2 阶段
+
+[总体框架与进度](docs/README.md) · [后端启动](backend/README.md) · [接口字段](backend/api/README.md) · [回归测试](tests/README.md)
+
+这轮并行保留网页原有计算。打开 `index.html` 仍按旧版运行。已安装项目虚拟环境时，双击 [启动模型后端.bat](启动模型后端.bat) 可单独启动 FastAPI，访问 [健康检查](http://127.0.0.1:8000/health)。无需修改浏览器配置。
+
+| 可直接读代码的模块 | 独立说明 |
+| --- | --- |
+| [common](model_library/common/__init__.py) | [坐标、单位和状态对象](model_library/common/README.md) |
+| [uav_performance](model_library/uav_performance/__init__.py) | [空速上限和资源消耗](model_library/uav_performance/README.md) |
+| [environment](model_library/environment/__init__.py) | [风向转换和分时天气](model_library/environment/README.md) |
+| [behavior](model_library/behavior/__init__.py) | [植保、旅拍和吊运的行为转换](model_library/behavior/README.md) |
+| [trajectory](model_library/trajectory/__init__.py) | [单步运动、航点推进和整秒轨迹](model_library/trajectory/README.md) |
+
+以 `ca6ba17` 普通民用作业为迁移基线。风险模型、列车、改期、地图航线生成、完整滚动预测与多机时钟仍由旧代码执行。下文介绍现有网页与 Node 版本。
+
 ## 1. 核心架构与设计原则
 
 系统严格遵循四层结构，消除固定时长预计算回放带，实现真正的连续实时世界：
