@@ -1,6 +1,6 @@
 # 作业改期辅助决策
 
-[代码入口](./__init__.py) · [原时段检查与推荐](../../js/exercise_core.js) · [原申请与回执](../../js/realtime_world.js)
+[decision_model.py](decision_model.py) · [原时段检查与推荐](../../js/exercise_core.js) · [原申请与回执](../../js/realtime_world.js)
 
 给一条待飞计划找出当天可行的更晚时段，再根据模拟飞手回执决定是否更新计划。读代码时先看 advise，再看 inspect_window，最后看 reschedule。每次调用都由外部传入最新台账和演练时间。
 

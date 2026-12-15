@@ -1,5 +1,7 @@
 # uav_performance · 性能与消耗
 
+代码入口见 [performance_model.py](performance_model.py)。
+
 ## 输入输出
 
 `compute_vcap(battery, payload, base_speed=9, rated_payload=30)` 返回初始可用空速上限 m/s。电量为百分数，载荷为 kg。直接函数沿用 JS 缺值回退，电量缺失取 65、载荷缺失取 0。HTTP 入口对必填项使用严格校验。

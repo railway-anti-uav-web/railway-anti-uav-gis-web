@@ -1,5 +1,7 @@
 # environment · 模拟风与天气表
 
+代码入口见 [wind_model.py](wind_model.py) · [weather_model.py](weather_model.py)。
+
 ## 输入输出
 
 - `wind_vector(speed, bearing=206)` 返回 Vec2，速度单位 m/s。bearing 是风吹去的方向，0° 北、90° 东，顺时针为正。旧 AnyLogic 角先经 `compass_bearing(direction)` 转换。外部若给气象来向，须由适配层核对约定。

@@ -11,6 +11,8 @@
 | /classify | 预测摘要 pred、状态 disp、区段名、报备及落地和中断标志 | 等级、数字排序值和原因 |
 | /advise | plan、plans、clock、wind 或 slots | 原时段检查及可选的建议时段 |
 | /reschedule | plan、plans、clock、wind、action 和该动作参数 | ok 和最新 plan |
+| /spatial/field-route | coords 经纬度田界，最多 256 个顶点，sectionsXY 可选 | 田内作业航线及中心距轨，退化田界返回 null |
+| /spatial/nearest | position 米制点、sectionsXY 米制折线数组、flatEnds 默认 false | 最近点、距离、区段索引和段内里程 |
 | /railway/sequence | runs、now、length 和可选 gap | 顺序联动后的班次列表 |
 | /railway/run | 0 至 600 的整数 seconds、可选 events、length 或 track | 包括第 0 秒的整秒帧 |
 
@@ -41,3 +43,15 @@ work 请求先经 Pydantic 校验，再转换成 Vec2 和 Work，随后调用 [p
 ~~~json
 {"length":5000,"seconds":22,"events":[{"at":20,"action":"restrict"}]}
 ~~~
+
+## 如何读接口代码
+
+[统一路由](routes.py) 分别加载 [作业与天气](work_routes.py)、[风险、列车与计划](phase3.py)、[空间计算](spatial_routes.py)。共享输入类型在 [schemas.py](schemas.py)。各模块在请求完成后均不保存演练世界。
+
+空间接口使用经纬度数组与米制点对象两种格式。下面的请求发到 POST /api/v1/spatial/field-route，返回中心距轨 44.5 米。
+
+~~~json
+{"coords":[[31.2702,115.2078],[31.2702,115.209],[31.271,115.209],[31.271,115.2078]],"sectionsXY":[[{"x":0,"y":0},{"x":100,"y":0}]]}
+~~~
+
+sectionsXY 的每条折线至少有两个点，按地表区段分开传。省略线路会沿用旧版 300 米示例值，不能用作实际距轨依据。算法、坐标单位与复用方式见 [空间模块](../../model_library/spatial/README.md)。

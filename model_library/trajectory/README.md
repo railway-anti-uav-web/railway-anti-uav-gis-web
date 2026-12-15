@@ -1,5 +1,7 @@
 # trajectory · 普通作业轨迹
 
+代码入口见 [trajectory_model.py](trajectory_model.py)。
+
 ## 输入输出
 
 - `step_kinematics(position, desired, wind, cap)` 输入米制位置、期望对地速度、风矢量和空速上限，返回 Motion。

@@ -1,5 +1,7 @@
 # behavior · 植保、旅拍和吊运任务
 
+代码入口见 [behavior_model.py](behavior_model.py)。
+
 ## 输入输出
 
 `initial_job(work)` 复制初始资源并选择起始阶段。`advance_job(work, state)` 返回更新的 Job 和本步 Action。动作包含停地 stopped、悬停 hover、是否推进航点 advance、可选目标 goal。物理位移和资源消耗由调用者处理。

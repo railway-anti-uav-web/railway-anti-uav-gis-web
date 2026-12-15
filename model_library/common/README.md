@@ -1,5 +1,7 @@
 # common · 数据约定
 
+代码入口见 [types.py](types.py) · [math_utils.py](math_utils.py)。
+
 ## 输入与输出
 
 | 对象 | 字段、单位与含义 |

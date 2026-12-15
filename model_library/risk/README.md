@@ -1,6 +1,6 @@
 # 风险评估
 
-[代码入口](./__init__.py) · [原 classify](../../js/exercise_core.js) · [观测状态来源](../../js/realtime_world.js)
+[risk_model.py](risk_model.py) · [原 classify](../../js/exercise_core.js) · [观测状态来源](../../js/realtime_world.js)
 
 将一架飞机在某一时刻的预测摘要转换为四级评价。数据流为观测状态整理 → 按优先级匹配规则 → 返回等级和首条原因。上游负责算出航迹、距离和列车交叠，模型只读取这些结果。
 

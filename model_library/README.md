@@ -10,6 +10,7 @@
 | [行为](behavior/README.md) | createJob、advanceJob | 当前任务和位置 → 下一阶段与动作 |
 | [轨迹](trajectory/README.md) | stepKinematics、advanceRoute、model.cjs 的 work | 任务、航点、风 → 逐步位置与整秒序列 |
 | [风险评估](risk/README.md) | classify | 预测摘要、任务状态 → 四级评价和首条原因 |
+| [空间计算](spatial/README.md) | llToXY、nearestOnTrackDetailed、buildFieldWorkRoute | 田界、地表折线 → 坐标、距离和田内航点 |
 | [列车运行](railway/README.md) | sequenceTrains、getTrainsAt、班次调整 | 班次、时钟、事件 → 车序、在途位置和时刻表 |
 | [改期辅助决策](decision/README.md) | inspectWindow、advise、requestReschedule、resolveReschedule | 台账、天气、回执 → 候选窗口或计划副本 |
 

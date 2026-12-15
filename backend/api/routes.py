@@ -1,0 +1,12 @@
+"""汇总作业、评价、计划、空间和列车接口，由 backend.main 统一挂载路径前缀。"""
+
+from fastapi import APIRouter
+
+from .phase3 import router as phase3_router
+from .spatial_routes import router as spatial_router
+from .work_routes import router as work_router
+
+router = APIRouter()
+router.include_router(phase3_router)
+router.include_router(work_router)
+router.include_router(spatial_router)

@@ -33,7 +33,8 @@ class Api(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(paths), {"/health", "/api/v1/work", "/api/v1/performance",
                                       "/api/v1/environment/wind", "/api/v1/environment/weather-slots",
                                       "/api/v1/classify", "/api/v1/advise", "/api/v1/reschedule",
-                                      "/api/v1/railway/sequence", "/api/v1/railway/run"})
+                                      "/api/v1/railway/sequence", "/api/v1/railway/run",
+                                      "/api/v1/spatial/field-route", "/api/v1/spatial/nearest"})
 
     async def test_work(self):
         """作业结果与样例相符且不会修改下一请求的起点。"""
@@ -66,3 +67,24 @@ class Api(unittest.IsolatedAsyncioTestCase):
             with self.subTest(change=change):
                 result = await self.client.post("/api/v1/work", json={**self.input, **change})
                 self.assertEqual(result.status_code, 422)
+
+    async def test_spatial(self):
+        """核对田界输入、坐标顺序、平头外延和无有效线段时的 JSON 表示。"""
+        coords = [[31.2702, 115.2078], [31.2702, 115.209], [31.271, 115.209], [31.271, 115.2078]]
+        lines = [[dict(x=0, y=0), dict(x=100, y=0)]]
+        route = "/api/v1/spatial/field-route"
+        entry = dict(coords=coords, sectionsXY=lines)
+        resp = await self.client.post(route, json=entry)
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertEqual(data["startLL"], data["waypointsLL"][0])
+        self.assertAlmostEqual(data["centerLL"][0], 31.2706)
+        self.assertEqual(data["centerTrackDist"], 44.5)
+        self.assertIsNone((await self.client.post(route, json={"coords": coords[:2]})).json())
+        self.assertEqual((await self.client.post(route, json={"coords": [[1]]})).status_code, 422)
+        nearest = "/api/v1/spatial/nearest"
+        args = dict(position=dict(x=-3, y=4), sectionsXY=lines)
+        self.assertEqual((await self.client.post(nearest, json=args)).json()["distance"], 5)
+        hidden = await self.client.post(nearest, json={**args, "flatEnds": True})
+        self.assertEqual(hidden.json()["sectionIndex"], -1)
+        self.assertIsNone(hidden.json()["distance"])

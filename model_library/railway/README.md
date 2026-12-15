@@ -1,6 +1,6 @@
 # 列车运行
 
-[代码入口](./__init__.py) · [原 sequenceTrains](../../js/exercise_core.js) · [原队列和时钟](../../js/realtime_world.js)
+[train_model.py](train_model.py) · [track.py](track.py) · [原 sequenceTrains](../../js/exercise_core.js) · [原队列和时钟](../../js/realtime_world.js)
 
 模拟单向列车通过走廊。只核算既有车序就用 sequence_trains。要看到连续运行和中途事件就用 simulate。两条路径共用同一套前后车联动逻辑。
 
@@ -37,4 +37,4 @@ print([(t["code"], t["chainageMeters"]) for t in frames[310]["trains"]])
 - 场景一在第 170 秒变速，第 310 秒 G1748 为 2999.7 m，D3062 为 326.4 m。
 - 场景二在第 0 秒延后并变速，第 78 秒再次延后、变速并连续加开两班，核对到第 318 秒。
 
-复制 railway 和 common 到同一包。外部引擎若已有时钟，每轮创建一个 Schedule，逐秒调用 ensure，再依次处理该秒事件并 snapshot。HTTP 用 POST /api/v1/railway/sequence 或 /api/v1/railway/run，后者一次重放完整事件表，接口间不保存队列。
+复制 railway、spatial 和 common 到同一包。外部引擎若已有时钟，每轮创建一个 Schedule，逐秒调用 ensure，再依次处理该秒事件并 snapshot。HTTP 用 POST /api/v1/railway/sequence 或 /api/v1/railway/run，后者一次重放完整事件表，接口间不保存队列。

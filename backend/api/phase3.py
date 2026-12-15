@@ -6,19 +6,15 @@
 from typing import Annotated, Literal, Self
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 
 from model_library import decision, railway, risk
+
+from .schemas import Coordinate, Input as Request
 
 router = APIRouter()
 Seconds = Annotated[float, Field(ge=0, le=60)]
 Positive = Annotated[float, Field(gt=0)]
-
-
-class Request(BaseModel):
-    """顶层只接受约定参数，禁止将文本隐式转换成布尔值或数值。"""
-
-    model_config = ConfigDict(strict=True, allow_inf_nan=False, extra="forbid")
 
 
 class Record(Request):
@@ -158,9 +154,6 @@ class TrainEvent(Request):
     at: int = Field(ge=0)
     action: Literal["delay", "dispatch", "restrict"]
     delta: float = 20
-
-
-Coordinate = Annotated[list[float], Field(min_length=2, max_length=2)]
 
 
 class Geometry(Request):
