@@ -43,6 +43,16 @@ node tests/round2.cjs
 
 [空间测试](test_spatial.py) 通过 [原版参考入口](spatial_reference.cjs) 读取项目里的候选田数据，核对 157 块田的完整航点数组、起点、中心、参考点和中心距轨。经纬度差不超过 1e-10 度。投影误差不超过 1e-8 米。另测凹形、退化输入、平头处理及段内里程。测试通过只说明两种实现对同一套田界的计算一致。
 
+## 第 4.5 阶段记录和复验
+
+[test_verification.py](test_verification.py) 启动 [原网页连续场景](verification_reference.cjs)，四架飞机在第 0 至 90 秒逐秒对照。检查共用的时钟、气象、航迹、作业阶段、资源、列车和时刻表，以及 364 组未来轨迹、距轨、交叠、风险等级与首因。JS 的架次号扣除启动时固定偏移，目标显示顺序不影响逐机匹配。Python 独有的计划排程、日志编号与回执通过另一组合成输入保存后独立复跑。数值跨语言对照容差 1e-8，原输入 Python 复跑要求数值一致。
+
+~~~powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_verification.py" -v
+~~~
+
+[保存和复跑命令](../backend/verification/README.md) 可单独使用。文件仅存本地，未使用真实接入数据。
+
 ## 第 4.4 阶段计划与飞手回应
 
 [test_response.py](test_response.py) 使用 [飞手对照脚本](pilot_reference.cjs) 实际推进原网页第 60 至 110 秒，比较 B 机位置、资源、模式、复核阶段、距轨、远离计数及选定时刻的预测与等级。另记录旧网页计划只登记未立即起飞时的到点状态。新增排程使用 [合成输入](../backend/engine/response.json) 独立验收，覆盖确认、拒绝、未回应、过期、失效、同秒回执、复飞换号与编号冲突。

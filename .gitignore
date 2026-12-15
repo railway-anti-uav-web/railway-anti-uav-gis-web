@@ -21,5 +21,9 @@ __pycache__/
 .DS_Store
 Thumbs.db
 
+# 本地演练记录含完整任务输入，只保存在本机
+/replays/
+*.replay.json
+
 # 本地运行日志
 *.log

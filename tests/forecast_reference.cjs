@@ -31,17 +31,21 @@ function readFrame() {
   return targets;
 }
 
-const forecastAt = [0,1,20,29,30,31,60];
-const expected = [];
-let changed;
-for (let t=0;t<=60;t++) {
-  if(t) world.stepSeconds(1);
-  if(t===30) {
-    world.setWind({speed:6.8,bearing:25});
-    changed = readFrame();
-    world.setWind({speed:6.8,bearing:206});
+// 单独执行时保留第 4.3 阶段的取样流程。整场对照在独立 Node 进程中复用同一初始化。
+module.exports = {world, track, speed, bearing, events, readFrame};
+if (require.main === module) {
+  const forecastAt = [0,1,20,29,30,31,60];
+  const expected = [];
+  let changed;
+  for (let t=0;t<=60;t++) {
+    if(t) world.stepSeconds(1);
+    if(t===30) {
+      world.setWind({speed:6.8,bearing:25});
+      changed = readFrame();
+      world.setWind({speed:6.8,bearing:206});
+    }
+    if(forecastAt.includes(t)) expected.push(readFrame());
   }
-  if(forecastAt.includes(t)) expected.push(readFrame());
+  process.stdout.write(JSON.stringify({input:{seconds:60,wind:{speed,bearing},events,track,forecastAt},
+    expected,changed}));
 }
-process.stdout.write(JSON.stringify({input:{seconds:60,wind:{speed,bearing},events,track,forecastAt},
-  expected,changed}));

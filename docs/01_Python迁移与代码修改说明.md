@@ -37,6 +37,7 @@ flowchart LR
 | llToXY、nearestOnTrackDetailed、buildFieldWorkRoute | [projection.py](../model_library/spatial/projection.py)、[track_distance.py](../model_library/spatial/track_distance.py)、[field_route.py](../model_library/spatial/field_route.py) | 田界、地表折线 → 作业航点、位置和距离 |
 | sequenceTrains、getTrainsAt 及班次事件 | [train_model.py](../model_library/railway/train_model.py)、[track.py](../model_library/railway/track.py) | 班次、线路、演练秒 → 列车位置、区段和时刻表 |
 | 飞手回应和转离复核 | [response.py](../model_library/pilot/response.py) 与 [review.py](../backend/engine/review.py) | 显式事件、实际模拟位置和预测 → 回执、转离计数、解除与退出 |
+| 演练记录与复验 | [recording.py](../backend/verification/recording.py) 与 [compare.py](../backend/verification/compare.py) | 原输入和输出 → 独立复跑 → 第一处差异或一致 |
 | 可选计划排程（新增） | [plans.py](../backend/engine/plans.py) | 绑定任务及已确认时段 → 只在生效起点生成架次 |
 | realtime_world.js 的 predictTarget60s 普通作业分支 | [rolling.py](../model_library/forecast/rolling.py) | 当前状态、固定风、地表线路与列车位置 → 60 秒预测，接入 World.forecast |
 | exercise_core.js 的 classify | [risk_model.py](../model_library/risk/risk_model.py) | 已计算的预测摘要和状态 → 四级评价与第一条原因 |
