@@ -2374,6 +2374,72 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
     target.previousPrediction = null;
   }
 
+  // 把独立田块试算接入本地演练时钟。已在飞的原架次只同步参数，
+  // 不回拨观测、不复制原机，不把预演中的任何处置结果当成已执行。
+  function importSandboxTarget(snapshot, trial, syncWind = false) {
+    if (state.reviewMode || !snapshot || !trial || snapshot.fieldCode !== trial.fieldCode ||
+        ![trial.battery,trial.payload,trial.windSpeed,trial.windBearing,trial.delaySec].every(Number.isFinite)) return null;
+    const fieldRun = snapshot.kind === "field";
+    let t;
+    if (fieldRun) {
+      const field = fieldByCode.get(snapshot.fieldCode);
+      if (!field || trial.kind !== "field") return null;
+      // 由与沙盘相同的田界重新生成作业线；若田界已经更改，须重新选择田块。
+      const route = engine.buildFieldWorkRoute(field.coords, exposedSectionsXY);
+      if (!route || JSON.stringify(route.waypointsLL) !== JSON.stringify(snapshot.waypointsLL)) return null;
+      const id = allocateCustomTargetId();
+      const num = String(state.plans.length+1).padStart(2,"0");
+      const code = "#P-" + num;
+      t = createTargetEntity({
+        id, symbol:"sprayer", modelName:snapshot.modelName, title:field.name+"植保",
+        field, fieldCode:field.code, fieldName:field.name, registered:true,
+        planCode:code, pilotName:"沙盘模拟", phone:"未提供", sourceText:"沙盘导入",
+        baseSpeed:snapshot.baseSpeed, ratedPayload:snapshot.ratedPayload,
+        desiredSpeed:snapshot.desiredSpeed, exitDesiredSpeed:snapshot.exitDesiredSpeed,
+        battery:trial.battery, payload:trial.payload, pilotDelaySec:trial.delaySec,
+        start:route.startLL, waypoints:route.waypointsLL, guideTarget:route.guideTargetLL,
+        guideTargetName:snapshot.guideTargetName
+      });
+      state.targets.set(id,t);
+      state.plans.unshift({
+        planId:"sandbox-"+t.flightId, shortCode:code, fieldCode:field.code, fieldName:field.name,
+        pilotName:t.pilotName, phone:t.phone, uavModel:t.modelName, symbol:t.symbol,
+        timeWindow:formatClock()+" 起", status:"作业中", linkedTargetId:id, windLimit:null,
+        note:"由沙盘导入的本地模拟架次"
+      });
+    } else {
+      t = state.targets.get(snapshot.targetId);
+      if (!t || trial.kind !== "flight" || t.flightId!==snapshot.flightId || trial.flightId!==t.flightId ||
+          t.signalLost || t.truth.mode!=="working" || t.disposition.stage!=="idle") return null;
+      // 未报备的机型只能更新演练假设，不将假设值标为已知遥测。
+      t.truth.assumedBattery=trial.battery;
+      t.truth.assumedPayload=trial.payload;
+      if (t.registered) {
+        t.truth.battery=t.lastObservation.battery=trial.battery;
+        t.truth.payload=t.lastObservation.payload=trial.payload;
+      } else {
+        t.truth.battery=t.truth.payload=null;
+      }
+      t.params.pilotDelaySec=trial.delaySec;
+    }
+    state.selectedTargetId=t.id;
+    state.paused=false;
+    // 共享风场是显式选择，影响全场。列车、其他飞机与班次时钟均不重置。
+    const windChanged = syncWind && (trial.windSpeed!==state.wind.speed || trial.windBearing!==state.wind.bearing);
+    if (windChanged) {
+      state.wind = {speed:trial.windSpeed,bearing:trial.windBearing,source:"沙盘同步",updatedAtSec:state.worldSec};
+      refreshPlanWind();
+    }
+    t.sandboxNote={...trial,kind:"flight",targetId:t.id,flightId:t.flightId,
+      importedAt:state.worldSec,importClock:formatClock(),fromField:fieldRun};
+    repredictAll(windChanged ? "同步沙盘风场" : null);
+    logEvent("sandbox",t.id+" · "+(fieldRun?"沙盘目标已加入演练":"已同步原机演练参数"),
+      t.fieldName+" · "+(windChanged?"已同步全场风况":"沿用监测风况")+" · 从当前时钟继续运行",t.id);
+    recordHistorySnapshot(true);
+    notifyListeners();
+    return t.id;
+  }
+
   // 只带回对照记录，不能修改在飞状态、环境或发出任何执行指令。
   function attachSandboxNote(note) {
     // 独立田块保存为地图标注。即使该田恰有在飞任务，也不绑定给任何飞机。
@@ -2619,6 +2685,7 @@ window.createRealtimeWorld = function createRealtimeWorld(options = {}) {
     exitReviewToLive,
     cloneSnapshotForSandbox,
     attachSandboxNote,
+    importSandboxTarget,
     computeFieldTrainWindow,
     getExposedSectionsXY: () => exposedSectionsXY,
     getFieldByCode: code => fieldByCode.get(code) || null

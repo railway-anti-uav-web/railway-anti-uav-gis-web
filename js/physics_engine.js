@@ -104,7 +104,8 @@ window.PhysicsEngine = (function () {
     let nextIdx = waypointIndex || 0;
     if (!overrideTarget && waypoints && waypoints.length > 1) {
       const curWp = waypoints[nextIdx % waypoints.length];
-      if (Math.hypot(position.x - curWp.x, position.y - curWp.y) < 5.5) {
+      // 以一个仿真步的距离到点换向，避免窄田内提前数米切弯、跳过相邻航点。
+      if (Math.hypot(position.x - curWp.x, position.y - curWp.y) <= Math.max(0.05, desiredSpeed*dt)) {
         nextIdx = (nextIdx + 1) % waypoints.length;
       }
     }

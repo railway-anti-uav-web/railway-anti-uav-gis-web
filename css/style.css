@@ -1807,3 +1807,9 @@ button:disabled {
 #trialValues span:first-child {color:#ffbe66}
 #trialValues span:last-child {color:#77edda}
 @media(max-width:1240px){#trialOverlay{top:73px}}
+
+/* 将运行模拟目标和只读对照分开，风场同步需单独勾选。 */
+.import-controls {display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:8px 0}
+.import-controls label {font-size:12px;display:flex;align-items:center;gap:5px;color:#bfe6ff}
+.import-controls input {accent-color:var(--accent-cyan)}
+.import-controls button {flex:1;min-height:34px;font-size:13px}

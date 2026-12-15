@@ -2,7 +2,7 @@
 // 核心职责：
 // 1. 解决 5 km 走廊总览图上 60 秒预测线过短的问题，在局部近景窗清晰展示：
 //    实测历史航迹、变更前预测线、最新 60 秒滚动预测线（含 +15s/+30s/+60s 刻度）及劝离退避参考线；
-// 2. 支持 2-43 地块写实三维底板配准渲染，其余任意区域自动配准叠加本地离线天地图卫星瓦片；
+// 2. 统一使用天地图影像，按瓦片经纬度在米制画布配准；
 // 3. 支持「田块与铁路同屏」与「跟随目标」双镜头切换、滚轮缩放、鼠标拖拽及铁路移出画面时的边缘方位距离指示；
 // 4. 绘制未来 60 秒距轨距离趋势曲线（叠加 100 m / 30 m 风险阈值线与同段列车通过时间窗阴影）；
 // 5. 为「推演沙盘」绘制方案 A（不干预）与方案 B（按时延退避）的二维轨迹对比图与距离对比曲线。
@@ -11,8 +11,9 @@ window.CloseupGraphics = (function () {
   const physics = window.PhysicsEngine;
   const offlineCatalog = window.RAILWAY_TDT_OFFLINE;
 
-  // 预加载 2-43 写实三维场景底板与离线天地图瓦片缓存
+  // 缓存天地图影像瓦片
   const imageCache = new Map();
+  const offlineSet18 = new Set(offlineCatalog?.tiles?.img?.["18"] || []);
   const offlineSet17 = new Set(offlineCatalog?.tiles?.img?.["17"] || []);
   const offlineSet16 = new Set(offlineCatalog?.tiles?.img?.["16"] || []);
 
@@ -66,7 +67,7 @@ window.CloseupGraphics = (function () {
     return { ctx, w, h };
   }
 
-  // 在米制视口上绘制配准后的实景底板（2-43 区域优先绘制写实三维底板，全局覆盖离线卫星瓦片 + 战术网格）
+  // 将天地图瓦片按经纬度映射到同一米制视口
   function drawTerrainBaseplate(ctx, w, h, view, onAssetLoaded) {
     ctx.fillStyle = "#081521";
     ctx.fillRect(0, 0, w, h);
@@ -81,8 +82,8 @@ window.CloseupGraphics = (function () {
       y: view.cy - h / (2 * view.ppm)
     });
 
-    const zoomUse = view.ppm >= 0.85 ? 17 : 16;
-    const tileSet = zoomUse === 17 ? offlineSet17 : offlineSet16;
+    const zoomUse = view.ppm >= 1.8 ? 18 : view.ppm >= 0.85 ? 17 : 16;
+    const tileSet = zoomUse === 18 ? offlineSet18 : zoomUse === 17 ? offlineSet17 : offlineSet16;
     const tNW = llToTileFloat(nwLL[0], nwLL[1], zoomUse);
     const tSE = llToTileFloat(seLL[0], seLL[1], zoomUse);
     const minTx = Math.floor(tNW.x);
@@ -98,10 +99,13 @@ window.CloseupGraphics = (function () {
           let useY = ty;
           let tileSrc = `./offline_map/tiles/img/${useZ}/${useX}/${useY}.png`;
           if (!tileSet.has(`${useX}/${useY}`)) {
-            if (zoomUse === 17 && offlineSet16.has(`${Math.floor(tx / 2)}/${Math.floor(ty / 2)}`)) {
-              useZ = 16;
-              useX = Math.floor(tx / 2);
-              useY = Math.floor(ty / 2);
+            // 高倍预览优先取 Z18，缺图时按父瓦片原有地理范围绘制。
+            const parent = zoomUse===18 && offlineSet17.has(Math.floor(tx/2)+"/"+Math.floor(ty/2)) ? 17 : 16;
+            const factor = 2 ** (zoomUse-parent);
+            if (zoomUse > parent && (parent===17 || offlineSet16.has(Math.floor(tx/factor)+"/"+Math.floor(ty/factor)))) {
+              useZ = parent;
+              useX = Math.floor(tx / factor);
+              useY = Math.floor(ty / factor);
               tileSrc = `./offline_map/tiles/img/${useZ}/${useX}/${useY}.png`;
             } else if (navigator.onLine && geo.tdtToken) {
               const sub = Math.abs(tx + ty) % 8;
@@ -125,25 +129,8 @@ window.CloseupGraphics = (function () {
       }
     }
 
-    // 2. 若视口覆盖 2-43 大杨家坳西侧重点田，叠加高精度写实三维手绘场景底板
-    const s3d = geo.field243Scene3D;
-    if (s3d && Math.hypot(view.cx - s3d.centerXY.x, view.cy - s3d.centerXY.y) < 620) {
-      const rec3d = getCachedImage(s3d.image, onAssetLoaded);
-      if (rec3d.loaded) {
-        const halfWm = s3d.nativeW / (2 * s3d.ppm);
-        const halfHm = s3d.nativeH / (2 * s3d.ppm);
-        const dx = w / 2 + (s3d.centerXY.x - halfWm - view.cx) * view.ppm;
-        const dy = h / 2 - (s3d.centerXY.y + halfHm - view.cy) * view.ppm;
-        const dw = (halfWm * 2) * view.ppm;
-        const dh = (halfHm * 2) * view.ppm;
-        ctx.save();
-        ctx.globalAlpha = 0.92;
-        ctx.drawImage(rec3d.img, dx, dy, dw, dh);
-        ctx.restore();
-      }
-    }
-
-    // 3. 叠加柔和暗色战术滤镜与米制坐标暗格线，提升预测航迹与风险线对比度
+    // 田界只叠加在同坐标的天地图瓦片上，近景不再覆盖未经地理配准的手绘底板。
+    // 2. 叠加柔和暗色战术滤镜与米制坐标暗格线，提升预测航迹与风险线对比度
     ctx.fillStyle = "rgba(6, 15, 25, 0.34)";
     ctx.fillRect(0, 0, w, h);
 

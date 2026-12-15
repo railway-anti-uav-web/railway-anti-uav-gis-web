@@ -103,3 +103,44 @@ assert.equal(frame().targets.length,0);
 world.loadScenario("normal");
 assert.equal(frame().fieldNote,null);
 console.log("田块独立回传与重置通过");
+
+// 运行导入与静态对照相互独立，监测时钟、原机和列车继续推进。
+world.loadScenario("gust");
+world.setPaused(true);
+const field = world.getFieldByCode("2-31");
+const route = PhysicsEngine.buildFieldWorkRoute(field.coords,world.getExposedSectionsXY());
+const setup = {kind:"field",fieldCode:field.code,waypointsLL:route.waypointsLL,modelName:"T25",
+  desiredSpeed:3,baseSpeed:9.2,ratedPayload:30,exitDesiredSpeed:4.6};
+const trial = {kind:"field",fieldCode:field.code,windSpeed:3.2,windBearing:175,battery:35,payload:16,delaySec:6};
+const baseline=frame();
+const id2=world.importSandboxTarget(setup,trial);
+const imported=()=>frame().targets.find(t=>t.id===id2);
+assert.equal(frame().targets.length,baseline.targets.length+1);
+assert.equal(frame().plans[0].linkedTargetId,id2);
+assert.equal(frame().selectedTargetId,id2);
+assert.equal(frame().paused,false);
+assert.deepEqual(frame().wind,baseline.wind);
+assert.deepEqual(imported().lastObservation.coord,route.startLL);
+assert.deepEqual(imported().waypointsLL,route.waypointsLL);
+const reference=createRealtimeWorld();
+reference.stepSeconds(30);
+world.stepSeconds(30);
+assert.notDeepEqual(imported().lastObservation.coord,route.startLL);
+assert.deepEqual(frame().trains,reference.getViewFrame().trains);
+assert(frame().trains.length>0);
+for(const t of reference.getViewFrame().targets) {
+  assert.deepEqual(frame().targets.find(v=>v.id===t.id).lastObservation.coord,t.lastObservation.coord);
+}
+const snap=world.cloneSnapshotForSandbox(id2);
+const settings={...trial,kind:"flight",flightId:snap.flightId,targetId:id2,battery:48};
+const track=imported().observedTrail;
+assert.equal(world.importSandboxTarget(snap,settings,true),id2);
+assert.equal(frame().targets.length,5);
+assert.deepEqual(imported().observedTrail,track);
+assert.equal(imported().lastObservation.battery,48);
+assert.equal(frame().wind.speed,3.2);
+world.loadScenario("busy");
+assert.equal(world.importSandboxTarget(snap,settings,true),null);
+world.seekHistorySnapshot(0);
+assert.equal(world.importSandboxTarget(setup,trial),null);
+console.log("沙盘导入、原机参数同步、风场选择与多机列车连续运行通过");

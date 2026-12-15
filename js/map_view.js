@@ -626,6 +626,15 @@ window.createCorridorMap = function createCorridorMap(options = {}) {
     map.setView(geo.corridorCenter, geo.corridorZoom, { animate: true });
   }
 
+  // 导入时视口避开左下近景窗，将当前飞机、田界与短期轨迹同时纳入画面。
+  function focusFlight(target) {
+    const points = [target.lastObservation.coord, ...(target.fieldCoords || []), ...(target.prediction?.pathLL || [])];
+    const width = map.getSize().x;
+    map.stop();
+    map.fitBounds(L.latLngBounds(points),{animate:false,maxZoom:18,
+      paddingTopLeft:[Math.min(404,width*0.4),96],paddingBottomRight:[72,92]});
+  }
+
   function focusTarget(coord, zoom = 15.6) {
     if (Array.isArray(coord) && coord.length >= 2) {
       map.flyTo(coord, zoom, { duration: 0.45 });
@@ -650,6 +659,7 @@ window.createCorridorMap = function createCorridorMap(options = {}) {
     setBaseTileMode,
     setInteractionMode,
     resetCorridorView,
+    focusFlight,
     focusTarget
   };
 };

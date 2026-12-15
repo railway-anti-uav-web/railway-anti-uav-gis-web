@@ -197,7 +197,7 @@
                 </div>
                 <div class="slider-row">
                   <span>风速</span>
-                  <input type="range" id="inputWindSpeed" min="0" max="14" step="0.2" value="6.8" />
+                  <input type="range" id="inputWindSpeed" min="0" max="18" step="0.1" value="6.8" />
                   <span id="valWindSpeed">6.8 m/s</span>
                 </div>
                 <div class="slider-row">
@@ -361,8 +361,8 @@
         <aside class="sandbox-controls">
           <section class="panel-card">
             <header class="card-header">
-              <strong>沙盘推演基线来源</strong>
-              <button type="button" class="btn-primary btn-xs" id="btnCloneFromLive">导入实时当前目标</button>
+              <strong>沙盘对象</strong>
+              <button type="button" class="btn-primary btn-xs" id="btnCloneFromLive">从监测复制选中飞机</button>
             </header>
             <div class="sandbox-source-summary" id="sandboxSourceSummary">
               已载入目标 B（大杨家坳西侧田 2-43）快照，独立推演不影响后台实时监测。
@@ -430,8 +430,12 @@
           <section class="panel-card">
             <header class="card-header">
               <strong>60 秒试算对照</strong>
-              <button type="button" class="btn-primary btn-xs" id="btnApplySandboxToLive">带回监测对照</button>
+              <button type="button" class="btn-subtle btn-xs" id="btnApplySandboxToLive">仅带回对照</button>
             </header>
+            <div class="import-controls">
+              <button type="button" class="btn-primary" id="importTarget">加入实时监测并运行</button>
+              <label><input type="checkbox" id="syncTrialWind" />同步全场风况</label>
+            </div>
             <div id="handoffHint" class="handoff-hint"></div>
             <div class="sb-verdict-box" id="sbVerdictBox"></div>
             <table class="sb-compare-table">

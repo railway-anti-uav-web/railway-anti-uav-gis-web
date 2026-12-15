@@ -602,7 +602,8 @@
       const changed = frame.wind.speed !== note.windSpeed || frame.wind.bearing !== note.windBearing ||
         obs.battery !== note.battery || obs.payload !== note.payload ||
         JSON.stringify(pred.trainWindow ?? null) !== note.sourceTrain;
-      const status = !canCompare(target) ? "暂停复核" : age > 0 ? "已过 " + age + " s · 仅供回看" : changed ? "试算条件不同" : "同一时刻 · 仅对照";
+      const status = !canCompare(target) ? "暂停复核" : note.importClock ? "导入 " + note.importClock + " · " + (frame.paused?"暂停":"运行中") :
+        age > 0 ? "已过 " + age + " s · 仅供回看" : changed ? "试算条件不同" : "同一时刻 · 仅对照";
       comparison.textContent = [
         target.id + " · 沙盘 " + note.sourceClock + " ｜" + status,
         note.windSpeed + " m/s · 吹向 " + note.windBearing + "° · " + note.battery + "% · " + note.payload + " kg · 时延 " + note.delaySec + " s",
@@ -770,6 +771,7 @@
   });
 
   function syncSandboxSlidersToBaseline() {
+    document.getElementById("syncTrialWind").checked = false;
     sbWindSpeed.value = String(sandboxBaseline.windSpeed);
     sbWindBearing.value = String(sandboxBaseline.windBearing);
     sbBattery.value = String(Math.round(sandboxBaseline.battery));
@@ -880,20 +882,51 @@
   // 切换地块时重新计算，回传只认最后一次可见试算。
   let trialSerial = 0;
   const handoff = document.getElementById("btnApplySandboxToLive");
+  const importButton = document.getElementById("importTarget");
+  const syncTrialWind = document.getElementById("syncTrialWind");
+  syncTrialWind.onchange = () => updateHandoff(world.getViewFrame());
   function updateHandoff(frame) {
     const selected = frame.targets.find(t=>t.id===frame.selectedTargetId);
-    document.getElementById("btnCloneFromLive").disabled = !canCompare(selected) || frame.reviewMode;
+    const copy = document.getElementById("btnCloneFromLive");
+    copy.disabled = !canCompare(selected) || frame.reviewMode;
+    copy.textContent = selected ? "从监测复制 " + selected.id + " 机" : "监测暂无目标";
     const source = frame.targets.find(t=>t.flightId===sandboxBaseline.flightId);
     const block = frame.reviewMode ? "历史回看中，请先返回实时" :
       sandboxBaseline.kind==="field" ? "" :
       !source ? "原架次已结束，请重新导入" : !canCompare(source) ? "原目标已停飞或观测中断" : "";
     handoff.disabled = Boolean(block || !sandboxNote);
     const independent = sandboxBaseline.kind==="field";
-    handoff.textContent = independent ? "带回监测地图" : "带回监测对照";
-    document.getElementById("handoffHint").textContent = block || (independent ?
-      "定位 " + sandboxBaseline.fieldCode + " 并叠加试算轨迹，不新增飞机" :
-      "回传至 " + source.id + " 机 · 仅作对照，不执行动作");
+    handoff.textContent = "仅带回对照";
+    importButton.textContent = independent ? "加入实时监测并运行" : "同步至监测 " + sandboxBaseline.targetId + " 机";
+    const busy = !independent && source && (source.lastObservation.mode!=="working" || source.disposition.stage!=="idle");
+    importButton.disabled = handoff.disabled || busy;
+    const windText = syncTrialWind.checked ? "将同步所有飞机风况" :
+      "沿用监测风 " + frame.wind.speed.toFixed(1) + " m/s · " + frame.wind.bearing + "°";
+    document.getElementById("handoffHint").textContent = block || (busy ? "原机不在作业中，仅可查看对照" :
+      (independent ? sandboxBaseline.fieldCode + " 新增 1 架" : "保留原机位置及已飞航迹") + " · " + windText);
   }
+  // 新架次生成后转到实时图并跟随目标。再次进入同一沙盘时同步原机，避免重复创建。
+  importButton.addEventListener("click", () => {
+    if (importButton.disabled || activePage!=="sandbox") return;
+    const id = world.importSandboxTarget(sandboxBaseline,sandboxNote,syncTrialWind.checked);
+    if (!id) {
+      document.getElementById("handoffHint").textContent="导入条件已变化，请重新选择田块或导入当前目标";
+      return;
+    }
+    activeTrial=null;
+    lastTrial=sandboxNote.token;
+    setDrawerExpanded(false);
+    setMapSpawnArmed(false);
+    switchPage("monitor");
+    loadLiveSnapshotIntoSandbox();
+    requestAnimationFrame(()=>{
+      const frame=world.getViewFrame();
+      const target=frame.targets.find(t=>t.id===id);
+      if (!target) return;
+      corridorMap.focusFlight(target);
+      document.getElementById("selectedTargetCard").scrollIntoView({block:"nearest"});
+    });
+  });
   handoff.addEventListener("click", () => {
     if (sandboxNote && world.attachSandboxNote(sandboxNote)) {
       activeTrial = sandboxNote.token;
@@ -1121,7 +1154,7 @@
             <td><strong>${p.shortCode}</strong></td>
             <td>${p.fieldCode} · ${p.fieldName}</td>
             <td>${p.pilotName}<br/><span class="muted-hint">${p.phone}</span></td>
-            <td>${p.uavModel}<br/><span class="muted-hint">上限 ${p.windLimit.toFixed(1)} m/s</span></td>
+            <td>${p.uavModel}<br/><span class="muted-hint">${p.windLimit == null ? "沙盘模拟" : "上限 "+p.windLimit.toFixed(1)+" m/s"}</span></td>
             <td>${p.timeWindow}</td>
             <td><span class="risk-pill ${statusTone}">${p.status}</span>${outside ? '<small class="pending-shift">计划时段外</small>' : ""}${p.pendingWindow ? `<small class="pending-shift">待回执 · ${p.pendingWindow}</small>` : ""}</td>
             <td>${actionBtns}</td>
