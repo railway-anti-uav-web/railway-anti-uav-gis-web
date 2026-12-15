@@ -637,7 +637,9 @@
         age > 0 ? "已过 " + age + " s · 仅供回看" : changed ? "试算条件不同" : "同一时刻 · 仅对照";
       comparison.textContent = [
         target.id + " · 沙盘 " + note.sourceClock + " ｜" + status,
-        note.windSpeed + " m/s · 吹向 " + note.windBearing + "° · " + note.battery + "% · " + note.payload + " kg · 时延 " + note.delaySec + " s",
+        // 试算记录保留原始精度，显示时再格式化。
+        (+note.windSpeed.toFixed(1)) + " m/s · 吹向 " + (+note.windBearing.toFixed(1)) + "° · " +
+          (+note.battery.toFixed(1)) + "% · " + (+note.payload.toFixed(2)) + " kg · 时延 " + note.delaySec + " s",
         "试算最近距轨  A " + note.a + " m / B " + note.b + " m（" + note.label + "）",
         frame.clock + " 监测预测最近 " + pred.minDist + " m · " + risk.levelText
       ].join("\n");
@@ -810,11 +812,30 @@
     if (sandboxFieldSelect.value) loadCandidateFieldIntoSandbox(sandboxFieldSelect.value);
   });
 
+  // P01：滑块受步长限制会把电量、载荷等取整。用户没有手动拖动过的字段，
+  // 计算时直接读取快照里的原始精度；只有被拖动过的字段才改用滑块值。
+  const sandboxSliderKeys = new Map([
+    [sbWindSpeed, "windSpeed"], [sbWindBearing, "windBearing"], [sbBattery, "battery"],
+    [sbPayload, "payload"], [sbDelaySec, "pilotDelaySec"]
+  ]);
+  const sandboxTouched = new Set();
+  sandboxSliderKeys.forEach((key, input) => {
+    input.addEventListener("input", () => sandboxTouched.add(key));
+  });
+  // 读取沙盘参数：未改动 → 快照原值；已改动 → 滑块值。
+  function sandboxParam(input) {
+    const key = sandboxSliderKeys.get(input);
+    const raw = Number(sandboxBaseline[key]);
+    return sandboxTouched.has(key) || !Number.isFinite(raw) ? Number(input.value) : raw;
+  }
+
   function syncSandboxSlidersToBaseline() {
     document.getElementById("syncTrialWind").checked = false;
+    // 恢复基线：清空“已改动”记录，滑块只负责显示近似位置。
+    sandboxTouched.clear();
     sbWindSpeed.value = String(sandboxBaseline.windSpeed);
     sbWindBearing.value = String(sandboxBaseline.windBearing);
-    sbBattery.value = String(Math.round(sandboxBaseline.battery));
+    sbBattery.value = String(sandboxBaseline.battery);
     sbPayload.value = String(sandboxBaseline.payload);
     sbDelaySec.value = String(sandboxBaseline.pilotDelaySec);
     runSandboxSimulation();
@@ -899,8 +920,10 @@
     if (!note) return;
     const title = note.kind==="field" ? "田块 " + note.fieldCode : note.targetId+" 机";
     document.getElementById("trialTitle").textContent = title + " · 沙盘快照 " + note.sourceClock;
-    document.getElementById("trialCaption").textContent = note.windSpeed + " m/s · 吹向 " + note.windBearing +
-      "° · " + note.battery + "% · " + note.payload + " kg · 时延 " + note.delaySec + " s";
+    // 试算记录保存原始精度，这里只做显示格式化。
+    document.getElementById("trialCaption").textContent = (+note.windSpeed.toFixed(1)) + " m/s · 吹向 " +
+      (+note.windBearing.toFixed(1)) + "° · " + (+note.battery.toFixed(1)) + "% · " + (+note.payload.toFixed(2)) +
+      " kg · 时延 " + note.delaySec + " s";
     const values = document.getElementById("trialValues");
     const a = document.createElement("span"), b = document.createElement("span");
     a.textContent = "方案 A " + note.a + " m";
@@ -989,16 +1012,17 @@
   });
 
   function runSandboxSimulation() {
-    const windSpeed = Number(sbWindSpeed.value);
-    const windBearing = Number(sbWindBearing.value);
-    const battery = Number(sbBattery.value);
-    const payload = Number(sbPayload.value);
-    const delaySec = Number(sbDelaySec.value);
+    // 内部计算保留原始精度，界面显示再单独格式化（P01）。
+    const windSpeed = sandboxParam(sbWindSpeed);
+    const windBearing = sandboxParam(sbWindBearing);
+    const battery = sandboxParam(sbBattery);
+    const payload = sandboxParam(sbPayload);
+    const delaySec = sandboxParam(sbDelaySec);
     const methodKey = sbMethodSelect.value;
 
     document.getElementById("sbWindSpeedVal").textContent = `${windSpeed.toFixed(1)} m/s`;
-    document.getElementById("sbWindBearingVal").textContent = `${windBearing}°`;
-    document.getElementById("sbBatteryVal").textContent = `${battery}%`;
+    document.getElementById("sbWindBearingVal").textContent = `${+windBearing.toFixed(1)}°`;
+    document.getElementById("sbBatteryVal").textContent = `${+battery.toFixed(1)}%`;
     document.getElementById("sbPayloadVal").textContent = `${payload.toFixed(1)} kg`;
     document.getElementById("sbDelaySecVal").textContent = `${delaySec} 秒`;
 
