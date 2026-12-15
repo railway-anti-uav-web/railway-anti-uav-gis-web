@@ -6,14 +6,14 @@ from math import floor, isfinite
 
 from model_library.common import Work
 from model_library.environment import wind_preset, wind_vector
-from model_library.forecast import predict_60s
 from model_library.risk import classify
 from model_library.railway import Schedule, Track
 from model_library.trajectory import advance_route
 
 from .clock import Clock, STEPS_PER_SECOND
 from .fleet import Fleet, Step
-from .plans import PlanBook
+from .plans import Launch, PlanBook
+from .review import check_fleet, pilot_event, project
 
 
 class World:
@@ -21,18 +21,20 @@ class World:
 
     def __init__(self, length: float, *, track: Track | None = None, speed: float = 0,
                  bearing: float = 206, auto_weather: bool = False, plans: list[dict] | None = None,
-                 step: Step = advance_route):
+                 launches: tuple[Launch, ...] = (), step: Step = advance_route,
+                 event_limit: int | None = 80):
         """用线路长度或三段折线建立班次队列。飞机可在起始时刻和运行中动态加入。"""
         self.clock = Clock()
         self.fleet = Fleet(step)
         self.rail = Schedule(length, track)
-        self.plans = PlanBook(plans or [])
+        self.plans = PlanBook(plans or [], launches)
         self.auto_weather = auto_weather
         self._weather_index = 0
         self._history = deque(maxlen=300)
-        self._events = deque(maxlen=80)
+        self._events = deque(maxlen=event_limit)
         self._seq = 0
         self._wind(speed, bearing)
+        self._launch_due(0)
         self._archive()
 
     def _wind(self, speed: float, bearing: float) -> None:
@@ -45,9 +47,26 @@ class World:
         self.plans.refresh_wind(self.speed)
 
     def _log(self, action: str, **fields) -> None:
-        """用单调事件序号区分同一时刻发生的多个输入，保留最近 80 条。"""
+        """用单调事件序号区分同一时刻发生的多个输入，交互默认保留最近 80 条，批量任务可完整保存。"""
         self._seq += 1
         self._events.append({"eventId": self._seq, "at": self.clock.seconds, "action": action, **fields})
+
+    def _launch_due(self, now: int) -> None:
+        """在计划生效秒加入一次。编号已被占用时记录冲突，不覆盖其他在飞机。"""
+        for launch in self.plans.due(now):
+            key = launch.target_id
+            if key in self.fleet.active:
+                self.plans.blocked(launch)
+                self._log("launchBlocked", id=key, planId=launch.plan_id, reason="目标编号正在使用")
+                continue
+            number = self.fleet.join(key, launch.work, plan_id=launch.plan_id)
+            pending = self.plans.started(launch, number)
+            self._log("launch", id=key, flightId=number, planId=launch.plan_id, unanswered=pending)
+
+    def _check(self, observe: bool) -> None:
+        """记录本次核验实际发生的变化，重复查看或预测不会进入此入口。"""
+        for change in check_fleet(self.fleet, self.rail, self._vector, self.clock.seconds, observe=observe):
+            self._log(**change)
 
     def apply(self, action: str, **values) -> dict:
         """在当前时刻应用一次外部事件，返回事件回执。事件不会额外推进世界时间。"""
@@ -63,8 +82,17 @@ class World:
             number = self.fleet.join(key, work, registered=values.get("registered", True))
             self._log(action, id=key, flightId=number)
         elif action == "leave":
-            self.fleet.leave(values["id"], values["flightId"])
+            flight = self.fleet.leave(values["id"], values["flightId"])
+            if flight.plan_id is not None:
+                self.plans.sync(flight.plan_id, flight.flight_id, action)
             self._log(action, id=values["id"], flightId=values["flightId"])
+        elif action in ("notice", "ack", "turn"):
+            name = values["id"]
+            flight = self.fleet.require(name, values["flightId"])
+            updated = pilot_event(flight, action, now, self.rail.track, goal=values.get("goal"),
+                                  speed=values.get("speed"))
+            self.fleet.active[name] = updated
+            self._log(action, id=name, flightId=flight.flight_id, planId=flight.plan_id)
         elif action == "delay":
             delta = values.get("delta", 20)
             if not isfinite(delta) or delta <= 0:
@@ -79,30 +107,39 @@ class World:
             self._log(action)
         elif action in ("request", "resolve"):
             key = values.pop("planId")
-            ok = self.plans.change(key, self.clock.label, self.speed, action=action, **values)
-            self._log(action, planId=key, ok=ok)
+            result = self.plans.change(key, self.clock.label, self.speed, action=action, **values)
+            self._log(action, planId=key, **result)
         else:
             raise ValueError("未知演练事件")
+        receipt = self._events[-1].copy()
+        if action == "wind":
+            self._check(observe=False)
         # 同秒的连续操作只更新本秒帧；已过秒的历史不随新输入改写。
         if self.clock.ticks % STEPS_PER_SECOND == 0:
             self._archive()
-        return self._events[-1].copy()
+        return receipt
 
     def _advance(self, ticks: int) -> None:
         """每个 0.1 秒先推进作业，整秒时统一更新列车队列、分时风场和历史记录。"""
         for _ in range(ticks):
             self.clock.ticks += 1
-            for change in self.fleet.advance(self._vector):
+            for change in self.fleet.advance(self._vector, self.clock.seconds):
+                if "planId" in change:
+                    self.plans.sync(change["planId"], change["flightId"], change["action"],
+                                    change.get("newFlightId"))
                 self._log(**change)
             if self.clock.ticks % STEPS_PER_SECOND:
                 continue
             now = self.clock.ticks // STEPS_PER_SECOND
             self.rail.ensure(now)
+            self._launch_due(now)
+            self._check(observe=True)
             if self.auto_weather and now % 30 == 0:
                 # 在这一秒运动结束后切风。新风从下一物理步开始影响位置。
                 self._wind(*wind_preset(self._weather_index))
                 self._weather_index += 1
                 self._log("autoWeather", speed=self.speed, bearing=self.bearing)
+                self._check(observe=False)
             self._archive()
 
     def advance_time(self, elapsed: float) -> None:
@@ -147,12 +184,10 @@ class World:
         trains = [self.rail.trains_at(now + offset) for offset in range(61)]
         targets = []
         for name, flight in self.fleet.active.items():
-            state, work = flight.state, flight.work
-            # 未报备目标的资源量属于模拟估计，同样随作业消耗，不能每次预测都恢复到起飞值。
-            pred = predict_60s(work, state, self._vector, track.exposed_sections, trains,
-                               source_sec=now, step=self.fleet.step)
+            pred = project(flight, now, self._vector, track, trains, self.fleet.step)
+            disp = flight.response.display() if flight.response else {"stage": "idle"}
             section = track.exposed_names[pred["secSamples"][0]["sectionIndex"]]
-            risk = classify(pred=pred, disp={"stage": "idle"}, registered=flight.registered,
+            risk = classify(pred=pred, disp=disp, registered=flight.registered,
                             sectionName=section)
             targets.append({"id": name, "flightId": flight.flight_id, "registered": flight.registered,
                             "resourceSource": "simulation" if flight.registered else "assumed",

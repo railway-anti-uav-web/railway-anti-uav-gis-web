@@ -1,0 +1,32 @@
+{
+  "seconds": 150,
+  "track": {
+    "westExposedLine": [[31.2702, 115.1978], [31.2702, 115.2128]],
+    "tunnelExemptLine": [[31.2702, 115.2128], [31.2702, 115.2148]],
+    "exposedRailwayLine": [[31.2702, 115.2148], [31.2702, 115.2278]]
+  },
+  "wind": {"speed": 0, "bearing": 206},
+  "plans": [
+    {"planId":"P-01","status":"待飞","timeWindow":"08:16–08:17","windLimit":6},
+    {"planId":"P-02","status":"待飞","timeWindow":"08:15–08:20","windLimit":6}
+  ],
+  "launches": [
+    {"planId":"P-02","id":"B","home":{"x":0,"y":180},
+     "work":{"symbol":"sprayer","points":[{"x":0,"y":55},{"x":220,"y":55}],
+             "battery":75,"payload":12,"baseSpeed":9,"ratedPayload":30,"speed":3}},
+    {"planId":"P-01","id":"A","work":{"symbol":"sprayer",
+             "points":[{"x":-300,"y":200},{"x":200,"y":200}],
+             "battery":80,"payload":12,"baseSpeed":9,"ratedPayload":30,"speed":3}}
+  ],
+  "events": [
+    {"at":0,"action":"join","id":"D","work":{"symbol":"cargo",
+      "points":[{"x":-200,"y":400},{"x":420,"y":400}],"battery":72,"payload":22,
+      "baseSpeed":10,"ratedPayload":30,"speed":4}},
+    {"at":5,"action":"request","planId":"P-01","start":"08:17","end":"08:18"},
+    {"at":10,"action":"resolve","planId":"P-01","accepted":true},
+    {"at":30,"action":"notice","id":"B","flightId":1},
+    {"at":32,"action":"ack","id":"B","flightId":1},
+    {"at":35,"action":"turn","id":"B","flightId":1}
+  ],
+  "forecastAt": [30,32,35,38,45,60,120]
+}

@@ -23,10 +23,11 @@ def replay(world: World, seconds: int, events: list[dict], *, forecast_at=()) ->
     for sec in range(seconds + 1):
         if sec:
             world.step_seconds()
-        # 物理步产生的事件在前，外部操作按发生顺序追加。
+        # 同秒的切风可能额外触发重新复核。读取完整事件序列，不能只收集操作回执。
         log.extend(world.events_after(log[-1]["eventId"] if log else 0))
         for event in by_time[sec]:
-            log.append(world.apply(**event))
+            world.apply(**event)
+            log.extend(world.events_after(log[-1]["eventId"] if log else 0))
         frames.append(world.snapshot())
         # 在当秒全部输入生效后才试算，不预读下一秒的手动操作。
         if sec in requested:

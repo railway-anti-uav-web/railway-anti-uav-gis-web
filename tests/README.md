@@ -43,6 +43,14 @@ node tests/round2.cjs
 
 [空间测试](test_spatial.py) 通过 [原版参考入口](spatial_reference.cjs) 读取项目里的候选田数据，核对 157 块田的完整航点数组、起点、中心、参考点和中心距轨。经纬度差不超过 1e-10 度。投影误差不超过 1e-8 米。另测凹形、退化输入、平头处理及段内里程。测试通过只说明两种实现对同一套田界的计算一致。
 
+## 第 4.4 阶段计划与飞手回应
+
+[test_response.py](test_response.py) 使用 [飞手对照脚本](pilot_reference.cjs) 实际推进原网页第 60 至 110 秒，比较 B 机位置、资源、模式、复核阶段、距轨、远离计数及选定时刻的预测与等级。另记录旧网页计划只登记未立即起飞时的到点状态。新增排程使用 [合成输入](../backend/engine/response.json) 独立验收，覆盖确认、拒绝、未回应、过期、失效、同秒回执、复飞换号与编号冲突。
+
+~~~powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_response.py" -v
+~~~
+
 ## 第 4.3 阶段滚动预测
 
 [test_forecast.py](test_forecast.py) 调用 [原网页取样脚本](forecast_reference.cjs)，逐字段比较 A、B、C、D 在第 0、1、20、29、30、31、60 秒的预测。另在第 30 秒切风、恢复、重复试算，并在第 60 秒延后列车。检查原状态、资源、历史、整秒采样、入带时刻、列车窗口、等级和首因。合成直线样例另测端点、零秒、返回结构和请求校验。

@@ -6,7 +6,7 @@
 
 面向合武铁路三河站—大杨家坳走廊（约 5–10 km 尺度）的低空无人机持续实时监测、滚动 60 秒轨迹快进预测与辅助决策演示前端。本地演练可双击打开，部分模型也可独立用 Node 运行。TokSim 接口尚待核实。
 
-## Python 重构 · 第 4.3 阶段
+## Python 重构 · 第 4.4 阶段
 
 [连续仿真引擎与样例](backend/engine/README.md) · [待改问题与验收清单](docs/04_待改问题与验收清单.md)
 
@@ -24,12 +24,13 @@
 | [behavior](model_library/behavior/behavior_model.py) | [植保、旅拍和吊运的行为转换](model_library/behavior/README.md) |
 | [trajectory](model_library/trajectory/trajectory_model.py) | [单步运动、航点推进和整秒轨迹](model_library/trajectory/README.md) |
 | [forecast](model_library/forecast/rolling.py) | [未来 60 秒轨迹、距轨和列车交叠](model_library/forecast/README.md) |
+| [pilot](model_library/pilot/response.py) | [模拟飞手回应与转离复核](model_library/pilot/README.md) |
 | [risk](model_library/risk/risk_model.py) | [风险等级和原因](model_library/risk/README.md) |
 | [spatial](model_library/spatial/field_route.py) | [田界、坐标换算和地表线路距离](model_library/spatial/README.md) |
 | [railway](model_library/railway/train_model.py) | [车序、变速与逐秒时刻表](model_library/railway/README.md) |
 | [decision](model_library/decision/decision_model.py) | [作业改期、占用和回执复核](model_library/decision/README.md) |
 
-以 `ca6ba17` 的 JS 为对照。Python 可独立执行上述计算，网页仍使用原 JS。Python 引擎已接入普通作业滚动预测和原有风险分级。网页仍用自己的时钟和滚动预测，尚未接入后端。下文介绍现有网页与 Node 版本。
+以 `ca6ba17` 的 JS 为对照。Python 可独立执行上述计算，网页仍使用原 JS。Python 引擎已接入滚动预测、原有风险分级、可选的计划排程及飞手回执复核。网页仍用自己的时钟和滚动预测，尚未接入后端。下文介绍现有网页与 Node 版本。
 
 ## 1. 核心架构与设计原则
 

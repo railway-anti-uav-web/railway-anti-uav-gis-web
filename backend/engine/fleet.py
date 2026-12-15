@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass, replace
 from typing import Callable
 
 from model_library.common import Motion, State, Vec2, Work
+from model_library.pilot import Response
 from model_library.trajectory import advance_route, initial_state
 
 Step = Callable[[Work, State, Vec2], tuple[State, Motion]]
@@ -17,13 +18,22 @@ class Flight:
     work: Work
     state: State
     registered: bool = True
+    plan_id: str | None = None
+    response: Response | None = None
 
     def display(self, target_id: str) -> dict:
         """把内部快照转换为一架飞机在当前秒的可序列化记录，保留计算精度。"""
         job = self.state.job
-        return {"id": target_id, "flightId": self.flight_id, "symbol": self.work.symbol,
+        row = {"id": target_id, "flightId": self.flight_id, "symbol": self.work.symbol,
                 "position": asdict(self.state.position), "waypointIndex": self.state.index,
                 "phase": job.phase, "wait": job.wait, "battery": job.battery, "payload": job.payload}
+        if self.plan_id is not None:
+            row["planId"] = self.plan_id
+        if self.response:
+            row["disposition"] = self.response.display()
+            row["mode"] = ("holding_safe" if self.response.holding is not None else
+                           "exiting" if self.response.turn is not None else "working")
+        return row
 
 
 class Fleet:
@@ -35,7 +45,7 @@ class Fleet:
         self._serial = 0
         self.step = step
 
-    def join(self, target_id: str, work: Work, *, registered: bool = True) -> int:
+    def join(self, target_id: str, work: Work, *, registered: bool = True, plan_id: str | None = None) -> int:
         """从任务起飞点入场，活动编号不得覆盖。返回本次架次编号。"""
         if not target_id.strip() or target_id in self.active:
             raise ValueError("目标编号为空或已经在场")
@@ -43,22 +53,41 @@ class Fleet:
             raise ValueError("作业航点不能少于两个")
         state = initial_state(work)
         self._serial += 1
-        self.active[target_id] = Flight(self._serial, work, state, registered)
+        self.active[target_id] = Flight(self._serial, work, state, registered, plan_id)
         return self._serial
 
-    def leave(self, target_id: str, flight_id: int) -> None:
-        """只允许退出指定架次，旧事件不能移除同名的新架次。"""
+    def require(self, target_id: str, flight_id: int) -> Flight:
+        """按目标与架次双重校验，旧事件不能影响同名的新架次。"""
         flight = self.active.get(target_id)
         if flight is None or flight.flight_id != flight_id:
             raise ValueError("架次不存在或编号已变化")
-        del self.active[target_id]
+        return flight
 
-    def advance(self, wind: Vec2) -> list[dict]:
+    def leave(self, target_id: str, flight_id: int) -> Flight:
+        """返回被移除的架次，让台账按原计划号解除关联。"""
+        flight = self.require(target_id, flight_id)
+        del self.active[target_id]
+        return flight
+
+    def advance(self, wind: Vec2, now: float) -> list[dict]:
         """同一个物理步使用同一份风矢量。收集阶段变化、补给复飞和旅拍落地事件。"""
         changes = []
         for name, flight in list(self.active.items()):
-            state, _ = self.step(flight.work, flight.state, wind)
             key = {"id": name, "flightId": flight.flight_id}
+            if flight.plan_id is not None:
+                key["planId"] = flight.plan_id
+            response = flight.response
+            if response and response.turn is not None:
+                state, updated = response.advance(flight.work, flight.state, wind, now, flight.registered)
+                if updated.finished(now):
+                    self.leave(name, flight.flight_id)
+                    changes.append({**key, "action": "returnLanded"})
+                else:
+                    self.active[name] = replace(flight, state=state, response=updated)
+                    if updated.holding != response.holding:
+                        changes.append({**key, "action": "holding"})
+                continue
+            state, _ = self.step(flight.work, flight.state, wind)
             if state.job.phase == "落地":
                 self.leave(name, flight.flight_id)
                 changes.append({**key, "action": "landed"})
@@ -68,7 +97,7 @@ class Fleet:
                 self._serial += 1
                 work = replace(flight.work, battery=state.job.battery, payload=state.job.payload)
                 fresh = replace(initial_state(work), position=state.position)
-                self.active[name] = Flight(self._serial, work, fresh, flight.registered)
+                self.active[name] = Flight(self._serial, work, fresh, flight.registered, flight.plan_id)
                 changes.append({**key, "action": "restart", "newFlightId": self._serial})
                 continue
             self.active[name] = replace(flight, state=state)

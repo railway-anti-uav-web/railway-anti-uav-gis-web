@@ -68,12 +68,20 @@ POST /api/v1/engine/run 读取 [90 秒输入](../engine/example.json)，操作�
 | delay、dispatch、restrict | 延后可传正数 delta，默认 20 秒。加开和变速无需额外参数 |
 | request、resolve | 改期传 planId、start、end，回执传 planId 和布尔值 accepted |
 
+### 计划排程和飞手回应
+
+[合成请求](../engine/response.json) 仍发到 POST /api/v1/engine/run。可选 launches 最多 100 条，传 planId、id、work 和可选 home。只将已绑定、未起飞、起点不早于 08:15 的当日有效计划加入排程。相同计划不能重复绑定。未绑定的计划仅更新台账。
+
+- request 与 resolve 返回的事件新增 outcome 和 timeWindow。pending 为待回复，rescheduled 为已改期，declined、expired、invalid、notApplied 分别表示拒绝、过期、建议失效、操作未生效。ok 只反映事件处理结果。未回应按原计划起飞时，launch 记录 unanswered 为 true。
+- notice、ack、turn 都传演练整秒 at、目标 id 和本次 flightId，并需要 track。turn 可另传米制 goal 和正速度 speed。省略时按任务速度返回起点。事件由调用者显式提供，未填的回执不会自动补齐。
+- 已绑定目标可查 planId。收到提醒后可查 mode 和 disposition，判据见 [飞手复核模型](../../model_library/pilot/README.md)。飞行阶段 phase 保留原任务进度，转向期间以 mode 判断实际运动模式。请求只处理模拟数据。
+
 ### 获取滚动预测
 
 参考 [合成线路样例](../engine/forecast.json)。请求使用 track，增加 forecastAt 整秒数组。服务按时间去重排序，在当秒事件全部生效后返回 forecasts。省略或传空数组时仍只返回 frames 和 events。仅提供 length 无法计算距轨，申请预测会返回 422。
 
 每份结果含 sourceSec、wind、targets。目标含 id、flightId、registered、resourceSource、prediction、risk。resourceSource 为 simulation 或 assumed，分别表示作业模拟值和未报备目标的估计值。预测字段见 [计算说明](../../model_library/forecast/README.md)。最后一秒仍可向前预测完整 60 秒。
 
-批量接口的计算量上限按每个请求时刻之前及当秒的累计 join 数求和，最多 601 架次，乘以两段露头折线总边数最多 12000。已退出目标也计入这个保守估计。超过上限可保留原事件表，拆分预测时刻分批请求。直接调用 World.forecast() 没有这项批量限制。
+批量接口的计算量上限按每个请求时刻之前及当秒的累计 join 数及全部 launches 条数求和，最多 601 架次，乘以两段露头折线总边数最多 12000。已退出目标也计入这个保守估计。超过上限可保留原事件表，拆分预测时刻分批请求。直接调用 World.forecast() 没有这项批量限制。
 
 结构或时间范围无效返回 422。回执业务结果看 events 中的 ok 和对应帧的 plans。当前接口不创建常驻会话。

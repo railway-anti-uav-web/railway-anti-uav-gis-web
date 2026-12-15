@@ -5,7 +5,7 @@ from typing import Annotated, Literal, Self
 from fastapi import APIRouter, HTTPException
 from pydantic import Field, model_validator
 
-from backend.engine import World, replay
+from backend.engine import Launch, World, replay
 from model_library.railway import Track
 
 from .phase3 import Geometry, Plan
@@ -29,6 +29,33 @@ class Join(Timed):
     work: TaskInput
     registered: bool = True
     home: Pair | None = None
+
+
+class Scheduled(Input):
+    """将作业任务绑定到指定计划，起飞秒由当前生效的 timeWindow 决定。"""
+
+    planId: str = Field(min_length=1)
+    id: str = Field(min_length=1)
+    work: TaskInput
+    home: Pair | None = None
+
+
+class PilotMessage(Timed):
+    """模拟发出提醒或收到回执。使用目标及架次号防止旧回执进入新架次。"""
+
+    action: Literal["notice", "ack"]
+    id: str = Field(min_length=1)
+    flightId: int = Field(gt=0)
+
+
+class PilotTurn(Timed):
+    """飞手实际改变作业路线的演练输入，默认回到任务起点。"""
+
+    action: Literal["turn"]
+    id: str = Field(min_length=1)
+    flightId: int = Field(gt=0)
+    goal: Pair | None = None
+    speed: float | None = Field(default=None, gt=0)
 
 
 class Leave(Timed):
@@ -77,7 +104,7 @@ class Reply(Timed):
     accepted: bool
 
 
-Event = Annotated[Join | Leave | WindChange | TrainChange | Delay | Shift | Reply,
+Event = Annotated[Join | Leave | WindChange | TrainChange | Delay | Shift | Reply | PilotMessage | PilotTurn,
                   Field(discriminator="action")]
 
 
@@ -90,6 +117,7 @@ class Scenario(Input):
     wind: WindInput
     autoWeather: bool = False
     forecastAt: list[Annotated[int, Field(ge=0)]] = Field(default_factory=list, max_length=601)
+    launches: list[Scheduled] = Field(default_factory=list, max_length=100)
     plans: list[Plan] = Field(default_factory=list, max_length=100)
     events: list[Event] = Field(default_factory=list, max_length=100)
 
@@ -100,6 +128,8 @@ class Scenario(Input):
             raise ValueError("提供 length 或 track 其中一项")
         if any(event.at > self.seconds for event in self.events):
             raise ValueError("事件超出时间范围")
+        if self.track is None and any(isinstance(e, (PilotMessage, PilotTurn)) for e in self.events):
+            raise ValueError("飞手事件复核需要 track 提供铁路位置")
         if self.forecastAt:
             if self.track is None:
                 raise ValueError("forecastAt 需要 track 提供铁路位置")
@@ -107,6 +137,7 @@ class Scenario(Input):
                 raise ValueError("预测起点超过演练时长")
             # 估算本次最多外推的架次数。重复秒去重，离场及作业结束可能使实际量更小。
             count = sum(e.at <= t for t in set(self.forecastAt) for e in self.events if isinstance(e, Join))
+            count += len(self.launches) * len(set(self.forecastAt))
             edges = sum(max(0, len(line) - 1) for line in (
                 self.track.westExposedLine, self.track.exposedRailwayLine))
             if count > 601 or count * edges > 12000:
@@ -119,14 +150,18 @@ def run(spec: Scenario) -> dict:
     """按请求新建演练。一次请求内多架飞机和列车共用同一时刻，结束后释放实例。"""
     try:
         track = Track(**spec.track.model_dump()) if spec.track else None
-        world = World(track.length if track else spec.length, track=track, speed=spec.wind.speed,
+        world = World(track.length if track else spec.length, track=track, speed=spec.wind.speed, event_limit=None,
                       bearing=spec.wind.bearing, auto_weather=spec.autoWeather,
+                      launches=tuple(Launch(item.planId, item.id, item.work.task(item.home))
+                                     for item in spec.launches),
                       plans=[row.model_dump(exclude_unset=True) for row in spec.plans])
         events = []
         for item in spec.events:
             if isinstance(item, Join):
                 events.append(dict(at=item.at, action=item.action, id=item.id, work=item.work.task(item.home),
                                    registered=item.registered))
+            elif isinstance(item, PilotTurn):
+                events.append({**item.model_dump(), "goal": item.goal.vector() if item.goal else None})
             else:
                 events.append(item.model_dump())
         return replay(world, spec.seconds, events, forecast_at=spec.forecastAt)

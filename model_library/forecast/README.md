@@ -40,4 +40,4 @@ assert len(p["secSamples"]) == 61 and len(p["tickMarkers"]) == 4
 
 pathLL 为经纬度序列，secSamples 为整秒点的距离、区段、带区、速度饱和及班次信息，tickMarkers 为每 15 秒的标记。其他地区复用时应一并核对 [投影参考点](../spatial/projection.py)、单位与区段名称，传入同一平面的飞机和列车位置。模型不读取地图文件、网页或服务状态。
 
-现阶段只覆盖普通作业并假定当前观测有效。正式架次进出由世界时钟处理，预测不会替调用者应用未来输入。另见 [多机对照](../../tests/test_forecast.py) 与 [接口样例](../../backend/engine/forecast.json)。
+默认计算普通作业。第 4.4 阶段起，飞手已明确转向的架次由 review.project 传入 Response.prediction_step。两种计算均假定当前观测有效。正式架次进出由世界时钟处理，预测不会替调用者应用未来输入。另见 [多机对照](../../tests/test_forecast.py) 与 [接口样例](../../backend/engine/forecast.json)。
