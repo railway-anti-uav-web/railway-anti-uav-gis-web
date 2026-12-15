@@ -30,6 +30,9 @@
         <button type="button" class="nav-tab" data-page="plans">
           <span>作业计划</span>
         </button>
+        <button type="button" class="nav-tab" data-page="scene3d">
+          <span>三维场景</span>
+        </button>
       </nav>
 
       <div class="topbar-controls">
@@ -567,6 +570,32 @@
       </div>
     </main>
 
+    <!-- ========================================================= -->
+    <!-- 工作区 4：三维场景（只读订阅实时世界，不参与推演计算）   -->
+    <!-- ========================================================= -->
+    <main class="workspace-page" id="pageScene3d" hidden>
+      <div class="scene3d-stage">
+        <div id="cesiumContainer" aria-label="铁路走廊三维场景"></div>
+        <div class="scene3d-banner" id="scene3dStatus">打开本页后加载三维场景</div>
+        <div class="scene3d-toolbar">
+          <button type="button" class="btn-subtle btn-compact" id="btnSceneCorridor">走廊视角</button>
+          <button type="button" class="btn-subtle btn-compact" id="btnSceneFollow">跟随选中</button>
+          <button type="button" class="btn-subtle btn-compact" id="btnSceneTop">俯视</button>
+        </div>
+      </div>
+      <aside class="scene3d-side">
+        <div class="panel-card scene3d-card">
+          <header class="card-header">
+            <strong>三维态势</strong>
+            <span class="muted-hint" id="scene3dClock">—</span>
+          </header>
+          <div class="scene3d-readout" id="scene3dReadout">
+            <p class="muted-hint">场景与实时监测使用同一份状态。高度是相对椭球面的固定作业高度，还没有真实地形。</p>
+          </div>
+        </div>
+      </aside>
+    </main>
+
     <!-- 地图维护与坐标拾取弹窗（默认收起，不干扰日常监测界面） -->
     <div class="modal-backdrop" id="maintModal" hidden>
       <div class="modal-dialog" role="dialog" aria-labelledby="maintModalTitle">
@@ -607,6 +636,7 @@
   <script src="./js/realtime_world.js"></script>
   <script src="./js/map_view.js"></script>
   <script src="./js/closeup_view.js"></script>
+  <script src="./js/scene3d_view.js"></script>
   <script src="./js/app_controller.js"></script>
 </body>
 </html>
