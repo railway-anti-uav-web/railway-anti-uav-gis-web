@@ -1,26 +1,13 @@
-# 铁路低空安全监测与预测系统 · Python 重构导航
+# 铁路低空安全监测与预测系统｜重构文档
 
-以 Git 提交 `ca6ba17` 为迁移前对照。保留原 JS 页面和 Node 样例进程。当前 Python 模型独立实现与验证，前端当前不请求 FastAPI。
+截至 2026-12-15，前三阶段的独立模型已实现并完成对照。**下一步是第 4 阶段连续仿真引擎**。当前网页仍用 JS，Python 可独立调用。
 
-## 代码怎么读
+| 你想了解什么 | 阅读入口 |
+| --- | --- |
+| 现在到哪一步、还欠什么、下一步怎么验收 | [03 阶段进度与修改清单](03_阶段进度与修改清单.md) |
+| 监测、沙盘和作业计划如何分工，哪些操作会改正式状态 | [02 三个界面分工与数据流](02_三个界面分工与数据流.md) |
+| 代码从哪迁来、具体函数在哪、怎么运行和复用 | [01 Python 迁移与代码修改说明](01_Python迁移与代码修改说明.md) |
 
-1. [后端入口](../backend/README.md) → [HTTP 输入输出](../backend/api/README.md) → [模型库](../model_library/README.md)。模型只依赖 Python 标准库。
-2. 对照 [测试方法](../tests/README.md) 复现同输入结果。既有参数均为演练假设，对照通过只说明迁移保持行为。
-3. 保留 [前端](../frontend/README.md) 现状。原始数据位置见 [数据目录](../data/README.md)。
+[模型库](../model_library/README.md) · [后端启动](../backend/README.md) · [接口清单](../backend/api/README.md) · [测试与验收](../tests/README.md) · [返回工程首页](../README.md)
 
-## 工作边界
-
-| 阶段 | 范围 | 本轮状态 |
-| --- | --- | --- |
-| 1 | Python 入口、FastAPI、统一米制数据对象、输入校验 | 可独立调用 |
-| 2 | 作业步进、性能、环境、行为和轨迹 | 对照普通作业路径，不含完整世界 |
-| 3 | [风险](../model_library/risk/README.md)、[列车](../model_library/railway/README.md)、[决策](../model_library/decision/README.md) | Python 独立调用并与 JS 对照 |
-| 后续 | [空间计算](../model_library/spatial/README.md) | 除列车沿线插值外，地图航线生成与空间预测保留在 JS |
-| 4 | [引擎](../backend/engine/README.md) | JS 仍负责全场推进 |
-| 5 | [业务服务](../backend/services/README.md)、网页接入 | 预留 |
-| 6 | [持久化](../backend/database/README.md) | 预留 |
-| 7 | [外部平台](../backend/adapters/README.md)、三维展示 | 预留 |
-
-## 验收约束
-
-同样的初始状态、风和航点必须得到同样的阶段、航点序号和整秒结果。运行期间不读取天地图、网络气象或现场信息。模型时间为演练秒，页面时钟与计算进程运行耗时互相独立。任何后续参数校正都应另开版本和样例。
+历史设计稿保留原讨论语境。当前实现和剩余范围以第 03 份清单及对应代码、测试为准。

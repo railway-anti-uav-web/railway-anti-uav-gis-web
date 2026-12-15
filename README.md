@@ -8,22 +8,25 @@
 
 ## Python 重构 · 第 1 至 3 阶段
 
-[总体框架与进度](docs/README.md) · [后端启动](backend/README.md) · [接口字段](backend/api/README.md) · [回归测试](tests/README.md)
+[阶段进度与修改清单](docs/03_阶段进度与修改清单.md) · [三个界面分工与数据流](docs/02_三个界面分工与数据流.md) · [迁移与代码修改说明](docs/01_Python迁移与代码修改说明.md)
+
+[重构文档索引](docs/README.md) · [后端启动](backend/README.md) · [接口字段](backend/api/README.md) · [回归测试](tests/README.md)
 
 这轮并行保留网页原有计算。打开 `index.html` 仍按旧版运行。已安装项目虚拟环境时，双击 [启动模型后端.bat](启动模型后端.bat) 可单独启动 FastAPI，访问 [健康检查](http://127.0.0.1:8000/health)。无需修改浏览器配置。
 
 | 可直接读代码的模块 | 独立说明 |
 | --- | --- |
-| [common](model_library/common/__init__.py) | [坐标、单位和状态对象](model_library/common/README.md) |
-| [uav_performance](model_library/uav_performance/__init__.py) | [空速上限和资源消耗](model_library/uav_performance/README.md) |
-| [environment](model_library/environment/__init__.py) | [风向转换和分时天气](model_library/environment/README.md) |
-| [behavior](model_library/behavior/__init__.py) | [植保、旅拍和吊运的行为转换](model_library/behavior/README.md) |
-| [trajectory](model_library/trajectory/__init__.py) | [单步运动、航点推进和整秒轨迹](model_library/trajectory/README.md) |
-| [risk](model_library/risk/__init__.py) | [风险等级和原因](model_library/risk/README.md) |
-| [railway](model_library/railway/__init__.py) | [车序、变速与逐秒时刻表](model_library/railway/README.md) |
-| [decision](model_library/decision/__init__.py) | [作业改期、占用和回执复核](model_library/decision/README.md) |
+| [common](model_library/common/types.py) | [坐标、单位和状态对象](model_library/common/README.md) |
+| [uav_performance](model_library/uav_performance/performance_model.py) | [空速上限和资源消耗](model_library/uav_performance/README.md) |
+| [environment](model_library/environment/wind_model.py) | [风向转换和分时天气](model_library/environment/README.md) |
+| [behavior](model_library/behavior/behavior_model.py) | [植保、旅拍和吊运的行为转换](model_library/behavior/README.md) |
+| [trajectory](model_library/trajectory/trajectory_model.py) | [单步运动、航点推进和整秒轨迹](model_library/trajectory/README.md) |
+| [risk](model_library/risk/risk_model.py) | [风险等级和原因](model_library/risk/README.md) |
+| [spatial](model_library/spatial/field_route.py) | [田界、坐标换算和地表线路距离](model_library/spatial/README.md) |
+| [railway](model_library/railway/train_model.py) | [车序、变速与逐秒时刻表](model_library/railway/README.md) |
+| [decision](model_library/decision/decision_model.py) | [作业改期、占用和回执复核](model_library/decision/README.md) |
 
-以 `ca6ba17` 的 JS 为对照。Python 可独立执行上述计算，网页仍使用原 JS。地图航线生成、完整滚动预测与多机时钟尚未迁移。下文介绍现有网页与 Node 版本。
+以 `ca6ba17` 的 JS 为对照。Python 可独立执行上述计算，网页仍使用原 JS。田块航线已有独立 Python 实现，完整滚动预测与多机时钟仍由网页维护。下文介绍现有网页与 Node 版本。
 
 ## 1. 核心架构与设计原则
 
