@@ -912,6 +912,8 @@ window.CloseupGraphics = (function () {
       m.ctx.textBaseline="middle";
       m.ctx.font="bold 12px sans-serif";
       snapshot.waypointsLL.forEach((point,i)=>{
+        // 只标示首尾，避免窄田相邻编号覆盖作业线。
+        if(i!==0 && i!==snapshot.waypointsLL.length-1) return;
         const p = xyToScreen(physics.llToXY(point),m.w,m.h,view);
         m.ctx.beginPath();
         m.ctx.arc(p.x,p.y,10,0,Math.PI*2);

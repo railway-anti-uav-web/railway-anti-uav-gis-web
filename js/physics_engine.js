@@ -5,7 +5,11 @@
 // 3. 合成期望航速与环境风矢量，解算抗风补偿饱和与真实对地漂移速度；
 // 4. 独立计算各露头铁路段最近距离与投影点（短隧地下段严格豁免红/橙风险带）；
 // 5. 为候选田块自动生成往返作业航线与远离铁路一侧的安全退避点。
-window.PhysicsEngine = (function () {
+// 纯运动学模型也可由 Node 单独加载，浏览器仍使用原入口。
+(function(root,factory){
+  if(typeof module==="object" && module.exports) module.exports=factory();
+  else root.PhysicsEngine=factory();
+})(globalThis,function () {
   // 物理积分步长（秒）与默认滚动预测窗口（秒）
   const DT = 0.1;
   const HORIZON = 60;
@@ -99,9 +103,77 @@ window.PhysicsEngine = (function () {
     };
   }
 
+  // 每个架次带独立的任务进度。预测只推进副本，不能提前消耗实况的电量、载荷或等待时间。
+  function createJob(symbol,home,battery,payload,baseSpeed,ratedPayload) {
+    const phase = symbol==="camera" ? "前往取景点" : symbol==="cargo" ? "载货去程" : "田内往返";
+    return {symbol,home,phase,battery,payload,baseSpeed,ratedPayload,initialLoad:payload,wait:0};
+  }
+
+  // 普通民用作业按航点推进，取景、卸货和补给分别占用演练时间。返程保留风漂影响。
+  function advanceJob(job,position,waypoints,index,speed,dt) {
+    const near=p=>Math.hypot(position.x-p.x,position.y-p.y)<=Math.max(0.05,speed*dt);
+    const {symbol}=job;
+    if(job.phase==="落地") return {stopped:true};
+    if(job.wait>0) {
+      job.wait=Math.max(0,job.wait-dt);
+      const grounded=job.phase==="落地补给";
+      if(job.wait<1e-6) {
+        job.wait=0;
+        if(grounded) {
+          job.battery=88;
+          job.payload=job.initialLoad || (symbol==="sprayer"?12:0);
+          job.phase=symbol==="cargo"?"载货去程":"田内往返";
+          job.restarted=true;
+        } else if(symbol==="cargo") {
+          job.phase="空载返程";
+          job.payload=0;
+        } else job.phase="取景返航";
+      }
+      return {stopped:grounded,hover:!grounded};
+    }
+    const low=job.battery<=13 || (symbol==="sprayer" && job.payload<=0);
+    if(low) job.phase="返航补给";
+    const returning=["返航补给","取景返航","作业返航"].includes(job.phase);
+    if(returning) {
+      if(!near(job.home)) return {goal:job.home};
+      job.phase=symbol==="camera"?"落地":"落地补给";
+      job.wait=symbol==="camera"?0:6;
+      return {stopped:true};
+    }
+    if(near(waypoints[index])) {
+      if(symbol==="camera" && index===waypoints.length-1) {
+        job.phase="悬停取景";
+        job.wait=5;
+        return {hover:true};
+      }
+      if(symbol==="cargo" && job.phase==="载货去程" && (index>0 || !near(job.home))) {
+        job.phase="卸货";
+        job.wait=4;
+        return {hover:true,advance:true};
+      }
+      if(index===waypoints.length-1) {
+        job.phase="作业返航";
+        return {goal:job.home};
+      }
+    }
+    return {};
+  }
+
   // 单步航点跟踪：实况世界推进与未来 60 秒滚动快进预测共用此函数，保证推演与实际飞行物理完全一致
-  function advanceRoute({ position, waypoints, waypointIndex, desiredSpeed, wind, cap, overrideTarget, dt = DT }) {
+  function advanceRoute({ position, waypoints, waypointIndex, desiredSpeed, wind, cap, overrideTarget, job, dt = DT }) {
     let nextIdx = waypointIndex || 0;
+    if(job && !overrideTarget) {
+      const action=advanceJob(job,position,waypoints,nextIdx,desiredSpeed,dt);
+      if(action.stopped) return {position,groundVelocity:{x:0,y:0},groundSpeed:0,
+        saturated:false,remainingToTarget:0,waypointIndex:0};
+      cap=computeVcap(job.battery,job.payload,job.baseSpeed,job.ratedPayload);
+      // 在内部保留小数，仅界面显示时四舍五入。
+      job.battery=Math.max(0,job.battery-0.018*dt);
+      if(job.phase==="田内往返") job.payload=Math.max(0,job.payload-0.015*dt);
+      if(action.advance) nextIdx=(nextIdx+1)%waypoints.length;
+      if(action.hover) return {...stepKinematics(position,{x:0,y:0},wind,cap,dt),waypointIndex:nextIdx,remainingToTarget:0};
+      if(action.goal) overrideTarget=action.goal;
+    }
     if (!overrideTarget && waypoints && waypoints.length > 1) {
       const curWp = waypoints[nextIdx % waypoints.length];
       // 以一个仿真步的距离到点换向，避免窄田内提前数米切弯、跳过相邻航点。
@@ -229,7 +301,18 @@ window.PhysicsEngine = (function () {
       }
     }
     if (!best) return null;
-    const {corners:wpXY,center:{x:cx,y:cy},spanX,spanY}=best;
+    const {corners,center:{x:cx,y:cy},spanX,spanY}=best;
+    // 沿内接矩形长边往返。偶数趟扫完退回同侧，连接段也留在田内。
+    const passes=2*Math.max(2,Math.min(6,Math.ceil(Math.min(spanX,spanY)/16)));
+    const wpXY=[];
+    for(let i=0;i<passes;i++) {
+      const u=i/(passes-1);
+      const row=[0,1].map(j=>({
+        x:corners[j].x*(1-u)+corners[3-j].x*u,
+        y:corners[j].y*(1-u)+corners[3-j].y*u
+      }));
+      wpXY.push(...(i%2?row.reverse():row));
+    }
 
     // 计算田块中心相对最近露头铁路的法向远离方向，生成安全退避降落点
     const centerInfo = sectionsXY && sectionsXY.length
@@ -298,6 +381,8 @@ window.PhysicsEngine = (function () {
     const bandDistances = [];
     const secSamples = [];
 
+    const job=setup.symbol ? {...(setup.job || createJob(setup.symbol,position,setup.battery,setup.payload,setup.baseSpeed,setup.ratedPayload)),
+      battery:setup.battery,payload:setup.payload} : null;
     let index = waypointIndex;
     let saturatedSteps = 0;
     let ttcRed = null;
@@ -339,7 +424,7 @@ window.PhysicsEngine = (function () {
           const wantSpeed = isExiting ? (setup.exitDesiredSpeed || Math.max(4.4, setup.desiredSpeed)) : setup.desiredSpeed;
           const motion = advanceRoute({
             position,
-            waypoints: targets,
+            waypoints: targets, job,
             waypointIndex: index,
             desiredSpeed: wantSpeed,
             wind,
@@ -455,11 +540,11 @@ window.PhysicsEngine = (function () {
     compassBearingFromAnyLogic,
     formatBearingText,
     stepKinematics,
-    advanceRoute,
+    createJob, advanceRoute,
     nearestOnTrackDetailed,
     nearestOnTrack,
     distanceToTrack,
     buildFieldWorkRoute,
     simulate
   };
-})();
+});

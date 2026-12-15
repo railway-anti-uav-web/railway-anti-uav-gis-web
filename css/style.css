@@ -1813,3 +1813,45 @@ button:disabled {
 .import-controls label {font-size:12px;display:flex;align-items:center;gap:5px;color:#bfe6ff}
 .import-controls input {accent-color:var(--accent-cyan)}
 .import-controls button {flex:1;min-height:34px;font-size:13px}
+
+/* 监测首屏保留当前对象、预测、依据与操作，长表按需展开。 */
+.monitor-sidebar > .panel-card {flex:0 0 auto}
+.monitor-sidebar .target-queue {max-height:118px}
+.monitor-sidebar .target-row {flex-shrink:0}
+.monitor-sidebar [hidden] {display:none!important}
+.job-line,#reasonLead {font-size:12px;line-height:1.5;color:var(--accent-cyan,#66d9ff)}
+.job-line:empty {display:none}
+.more-data summary {cursor:pointer;font-size:13px;font-weight:600;color:#9fc4df;line-height:1.7}
+.more-data summary:hover,.more-data[open] summary {color:#52daff}
+#responseCard .more-data {margin-top:8px;border-top:1px solid var(--border-subtle);padding-top:6px}
+#shiftAdvice {grid-column:1/-1;color:#bbeaff;background:#0c2031;padding:12px;border-radius:8px;line-height:1.65;font-size:14px}
+@media(max-height:830px){
+  .monitor-sidebar .target-queue{max-height:96px}
+  .monitor-sidebar .metric-box{padding:5px 7px}
+  .monitor-sidebar .metric-value{font-size:14px}
+  .monitor-sidebar .advice-box{padding:6px;font-size:12px;line-height:1.45}
+}
+
+/* 单行队列，常用四机同时可见，更多目标可滚动选择。 */
+#targetQueueList{max-height:129px;gap:3px}
+#targetQueueList .target-row{padding:3px 6px;min-height:29px;grid-template-columns:22px minmax(0,1fr) auto}
+#targetQueueList .t-id-badge{width:21px;height:21px;font-size:12px}
+#targetQueueList .t-sub-line,#targetQueueList .t-right .muted-hint{display:none}
+#targetQueueList .t-title-line>span:first-child{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+
+.monitor-sidebar details.events-card{min-height:0;display:block}
+#monitorEventList{max-height:280px;overflow:auto}
+#monitorEventList .event-item{flex-shrink:0}
+#trainTimes{margin:6px 0;line-height:1.5;color:#a6d4ee}
+.external-drawer{z-index:1050;max-height:calc(100% - 18px);overflow:auto}
+#manualTrain[hidden]{display:none}
+
+#responseCard .action-btn-row{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:6px}
+#responseCard .action-btn-row button{white-space:normal;line-height:1.35;font-size:12px;padding:7px 4px;min-width:0}
+#responseCard .action-btn-row[hidden]{display:none}
+#responseCard .verify-status-pill{white-space:normal;line-height:1.4}
+#responseCard .advice-box{margin-top:6px}
+#targetQueueList:has(.target-row:nth-child(5)){max-height:161px}
+
+/* 多机靠近时让地图保留编号，选中或悬停时再展开距离，避免压住其他目标。 */
+.uav-div-icon:not(:hover):not(:focus) .uav-marker-root:not(.is-selected) .uav-callout{display:none}

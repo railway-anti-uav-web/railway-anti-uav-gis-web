@@ -35,7 +35,7 @@
       <div class="topbar-controls">
         <!-- 实时风场快捷指示（点击可展开底部场景与外部输入栏） -->
         <button type="button" class="wind-chip" id="topWindChip" title="点击展开外部风场与场景输入">
-          <span class="wind-chip-label">实时风场</span>
+          <span class="wind-chip-label">模拟风场</span>
           <strong id="topWindText">6.8 m/s · 206° 西南</strong>
         </button>
 
@@ -179,6 +179,8 @@
                   <button type="button" class="btn-chip" data-scenario="busy">农忙多机</button>
                   <button type="button" class="btn-chip" data-scenario="clean">净空手投</button>
                 </div>
+                <label class="check-row compact-check"><input type="checkbox" id="autoWeather">模拟变风 · 每 30 秒</label>
+                <label class="check-row compact-check"><input type="checkbox" id="autoArrivals">临时旅拍机 · 每 45 秒抽取空闲地块</label>
                 <label class="check-row compact-check">
                   <input type="checkbox" id="chkAutoPilotResp" checked />
                   <span>发出提醒后按飞手时延自动回执转向</span>
@@ -233,9 +235,11 @@
               <!-- 列 4：列车时刻与外部反馈注入 -->
               <div class="drawer-block">
                 <div class="drawer-block-title">列车动态与外部信号/飞手反馈</div>
+                <div id="trainTimes" class="muted-hint"></div>
                 <div class="preset-pills">
                   <button type="button" class="btn-chip" id="btnDispatchTrain">立即加开列车</button>
-                  <button type="button" class="btn-chip" id="btnDelayTrain">下一趟延后 20s</button>
+                  <button type="button" class="btn-chip" id="manualTrain">模拟列车限速</button>
+                  <button type="button" class="btn-chip" id="btnDelayTrain">后续班次延后 20s</button>
                   <button type="button" class="btn-chip" id="btnToggleSignal">切换选中机信号中断</button>
                   <button type="button" class="btn-chip" id="btnSimPilotAck">收到飞手回执</button>
                   <button type="button" class="btn-chip" id="btnSimPilotTurn">执行转向脱离</button>
@@ -273,7 +277,7 @@
             <button type="button" class="btn-subtle btn-xs" id="btnSendToSandbox" title="提取当前时刻快照进入推演沙盘对比">转入沙盘</button>
           </header>
 
-          <div id="liveComparison" class="comparison-note" hidden></div>
+          <div id="activeJob" class="job-line"></div>
           <!-- 五项核心定量问答 -->
           <div class="metrics-grid">
             <div class="metric-box">
@@ -289,16 +293,44 @@
             <div class="metric-box">
               <span class="metric-label">预计进入 30 m 核心区</span>
               <strong class="metric-value" id="metricTtc30">未来 60 秒未预计进入</strong>
-              <span class="metric-sub" id="metricVcapText">可用空速上限 6.20 m/s</span>
+
             </div>
             <div class="metric-box">
               <span class="metric-label">同露头段列车交叠</span>
               <strong class="metric-value" id="metricTrainPass">G1742 次 +30s 时空交叠</strong>
-              <span class="metric-sub" id="metricObsAge">观测正常 · 1.0 Hz 更新</span>
+
             </div>
           </div>
 
-          <!-- 未来 60 秒距轨距离趋势曲线图 -->
+        </section>
+
+        <!-- 处置摘要紧跟预测，详细依据和事件记录按需展开。 -->
+        <section class="panel-card" id="responseCard">
+          <header class="card-header">
+            <div class="tier-header-group">
+              <strong>响应建议</strong>
+              <span class="tier-badge" id="responseTierBadge"></span>
+            </div>
+            <span class="verify-status-pill" id="verifyStatusPill"></span>
+          </header>
+          <div id="reasonLead"></div>
+          <div class="advice-box" id="adviceSummaryBox"></div>
+          <div class="action-btn-row">
+            <button type="button" class="btn-primary" id="btnActionNotice">执行推荐处置</button>
+            <button type="button" class="btn-warn" id="btnActionRailDuty">列车限速 / 通报行车</button>
+          </div>
+          <div class="verify-stepper" id="verifyStepper">
+            <div class="v-step" data-vstep="notice">1. 手段下发</div>
+            <div class="v-step" data-vstep="ack">2. 锁定/回执</div>
+            <div class="v-step" data-vstep="turning">3. 偏离/受控降</div>
+            <div class="v-step" data-vstep="cleared">4. 降级解除</div>
+          </div>
+          <details class="more-data" id="forecastDetail">
+            <summary>预测曲线与判断依据</summary>
+            <div id="liveComparison" class="comparison-note" hidden></div>
+            <span class="metric-sub" id="metricVcapText"></span>
+            <span class="metric-sub" id="metricObsAge"></span>
+            <ul class="reason-list" id="riskReasonList"></ul>
           <div class="trend-chart-box">
             <div class="trend-chart-header">
               <span>未来 60 秒距轨距离预测曲线</span>
@@ -310,45 +342,17 @@
             </div>
             <canvas id="distanceTrendCanvas" width="356" height="126"></canvas>
           </div>
+          </details>
+          <details class="more-data" id="comparisonDetail">
+            <summary>查看备选方案</summary>
+            <div class="cm-preview-list" id="cmPreviewList"></div>
+          </details>
         </section>
 
-        <!-- 3. 分级响应、多手段预演比选与四步核销 -->
-        <section class="panel-card" id="responseCard">
-          <header class="card-header">
-            <div class="tier-header-group">
-              <strong>响应建议</strong>
-              <span class="tier-badge" id="responseTierBadge">三级响应</span>
-            </div>
-            <span class="verify-status-pill" id="verifyStatusPill">未发起处置</span>
-          </header>
-          <ul class="reason-list" id="riskReasonList"></ul>
-
-          <!-- 方案第四章一至三级柔性驱离手段实时预演比选表 -->
-          <div class="cm-preview-list" id="cmPreviewList" aria-label="分级驱离手段预演比选"></div>
-
-          <div class="advice-box" id="adviceSummaryBox"></div>
-          <div class="action-btn-row">
-            <button type="button" class="btn-primary" id="btnActionNotice">执行推荐处置</button>
-            <button type="button" class="btn-warn" id="btnActionRailDuty">列车限速 / 通报行车</button>
-          </div>
-
-          <!-- 严格四步闭环与即时降级进度条 -->
-          <div class="verify-stepper" id="verifyStepper">
-            <div class="v-step" data-vstep="notice">1. 手段下发</div>
-            <div class="v-step" data-vstep="ack">2. 锁定/回执</div>
-            <div class="v-step" data-vstep="turning">3. 偏离/受控降</div>
-            <div class="v-step" data-vstep="cleared">4. 降级解除</div>
-          </div>
-        </section>
-
-        <!-- 4. 实时事件流（点击任一条目可回看该时刻历史快照） -->
-        <section class="panel-card events-card">
-          <header class="card-header">
-            <strong>实时监测事件记录</strong>
-            <span class="muted-hint">点击事件可回看快照</span>
-          </header>
+        <details class="panel-card events-card more-data">
+          <summary>事件记录 · 点击事件回看</summary>
           <div class="event-stream" id="monitorEventList"></div>
-        </section>
+        </details>
       </aside>
     </main>
 
@@ -591,6 +595,7 @@
   <dialog id="shiftDialog" class="shift-dialog">
     <form id="shiftForm">
       <strong id="shiftTitle">建议改期</strong>
+      <div id="shiftAdvice"></div>
       <label>开始 <input id="shiftFrom" type="time" required></label>
       <label>结束 <input id="shiftTo" type="time" required></label>
       <div class="muted-hint" id="shiftError" role="status"></div>
@@ -601,6 +606,7 @@
   <script src="./vendor/leaflet.js"></script>
   <!-- 本机有离线瓦片时加载索引，克隆后可直接使用参考图。 -->
   <script src="./offline_map/catalog.js" onerror="window.RAILWAY_TDT_OFFLINE = null"></script>
+  <script src="./js/exercise_core.js"></script>
   <script src="./js/physics_engine.js"></script>
   <script src="./js/geo_data.js"></script>
   <script src="./js/candidate_fields_data.js"></script>

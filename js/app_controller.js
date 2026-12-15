@@ -216,6 +216,13 @@
   });
 
   // 实时风速、风吹向滑块与快捷预设按钮
+  // 自动输入默认关闭。手动调风后，用户设置持续有效。
+  for (const id of ["autoWeather","autoArrivals"]) {
+    document.getElementById(id).onchange=e=>world.setAutomation(id,e.target.checked);
+  }
+  document.getElementById("forecastDetail").ontoggle=e=>{
+    if(e.target.open) renderMonitorWorkspace(world.getViewFrame());
+  };
   const inputWindSpeed = document.getElementById("inputWindSpeed");
   const inputWindBearing = document.getElementById("inputWindBearing");
 
@@ -282,6 +289,7 @@
       world.executeCountermeasure(sel.id, sel.risk?.primaryActionMethodKey || null);
     }
   });
+  document.getElementById("manualTrain").onclick=()=>world.notifyRailDuty();
   document.getElementById("btnActionRailDuty").addEventListener("click", () => {
     world.notifyRailDuty();
   });
@@ -369,9 +377,15 @@
   document.getElementById("shiftCancel").onclick = () => shiftDialog.close();
   shiftForm.addEventListener("submit", e => {
     e.preventDefault();
+    const current=world.getViewFrame().plans.find(p=>p.planId===shiftDialog.dataset.plan);
+    const entry=document.getElementById("shiftFrom").value+"–"+document.getElementById("shiftTo").value;
+    if(entry===shiftDialog.dataset.suggestion && entry!==current?.advice?.from+"–"+current?.advice?.to) {
+      document.getElementById("shiftError").textContent="演练条件已变化，请重新打开查看最新建议。";
+      return;
+    }
     if (world.requestReschedule(shiftDialog.dataset.plan, document.getElementById("shiftFrom").value,
         document.getElementById("shiftTo").value)) shiftDialog.close();
-    else document.getElementById("shiftError").textContent = "请填写今日稍后、起止有序且与原计划不同的时段。";
+    else document.getElementById("shiftError").textContent = "请检查时段是否有效，以及飞手或地块是否已被占用。";
   });
   document.getElementById("plansTableBody").addEventListener("click", e => {
     const btn = e.target.closest("button");
@@ -393,7 +407,15 @@
     shiftForm.reset();
     shiftDialog.dataset.plan = plan.planId;
     document.getElementById("shiftTitle").textContent = plan.shortCode + " 建议改期 · 原时段 " + plan.timeWindow;
-    document.getElementById("shiftError").textContent = "按演练时钟填写当天时段，发送后等待回执。";
+    document.getElementById("shiftError").textContent = "手动调整另记为人工建议，发送后等待模拟回执。";
+    // 先展示整段天气与资源冲突的计算结果，允许用户在发送前调整。
+    const tip=plan.advice;
+    shiftDialog.dataset.suggestion=tip.from?tip.from+"–"+tip.to:"";
+    document.getElementById("shiftAdvice").textContent = "演练建议 · "+tip.message+
+      (tip.from ? "。推荐 "+tip.from+"–"+tip.to+"，保留 "+tip.duration+" 分钟。全时段模拟风速峰值 "+tip.peak+" m/s，无雨，飞手和地块均空闲。" : "")+
+      " 采用模拟分时天气，未接入预报服务。";
+    document.getElementById("shiftFrom").value=tip.from || "";
+    document.getElementById("shiftTo").value=tip.to || "";
     shiftDialog.showModal();
   });
 
@@ -429,6 +451,11 @@
   }
 
   function renderMonitorWorkspace(frame) {
+    for(const id of ["autoWeather","autoArrivals"]) {
+      const input=document.getElementById(id);
+      input.checked=!!frame[id];
+      input.disabled=frame.reviewMode;
+    }
     // (1) 走廊 HUD 态势统计
     const alertCount = frame.targets.filter(t => t.risk?.rank >= 3).length;
     document.getElementById("hudAirborneCount").textContent = `${frame.targets.length} 架`;
@@ -437,6 +464,7 @@
     alertEl.className = `hud-val ${alertCount > 0 ? "tone-high" : "tone-normal"}`;
     document.getElementById("hudPlanCount").textContent = `${frame.plans.length} 项`;
 
+    document.getElementById("trainTimes").textContent="待进段 · "+frame.timetable.map(r=>r.code+" "+r.clock).join(" / ");
     const firstTrain = frame.trains[0];
     document.getElementById("hudTrainText").textContent = firstTrain
       ? (firstTrain.approaching
@@ -505,7 +533,7 @@
                 ? `${t.prediction.ttc100.toFixed(1)}s 入 100m 带`
                 : "60s 未预计入带";
           return `
-            <div class="target-row ${isSel ? "is-selected" : ""}" role="option" aria-selected="${isSel}" data-select-target="${t.id}">
+            <div class="target-row ${isSel ? "is-selected" : ""}" title="${subTtc}" role="option" aria-selected="${isSel}" data-select-target="${t.id}">
               <div class="t-id-badge ${riskBgClass(levelKey)}">${t.id}</div>
               <div class="t-main">
                 <div class="t-title-line">
@@ -563,6 +591,7 @@
     const closeupTitle = document.getElementById("closeupTitle");
 
     if (!target) {
+      document.getElementById("manualTrain").hidden=true;
       closeupBadge.className = "closeup-badge";
       closeupBadge.textContent = "待机";
       closeupTitle.textContent = "当前无选中目标";
@@ -587,9 +616,11 @@
     detailBadge.className = `risk-pill ${riskToneClass(risk.levelKey)}`;
     document.getElementById("detailTargetName").textContent = `${target.id} · ${target.title}`;
 
-    const batText = obs.battery !== null ? `电量 ${obs.battery}%` : "电量 未知";
+    document.getElementById("activeJob").textContent = [obs.jobLabel,target.lastRiskChange].filter(Boolean).join(" · ");
+    document.getElementById("reasonLead").textContent = risk.reasons[0] || "";
+    const batText = obs.battery !== null ? `电量 ${obs.battery.toFixed(1)}%` : "电量 未知";
     const loadLabel = target.symbol === "sprayer" ? "药液" : "载荷";
-    const loadText = obs.payload !== null ? `${loadLabel} ${obs.payload} kg` : "载荷 未知";
+    const loadText = obs.payload !== null ? `${loadLabel} ${obs.payload.toFixed(1)} kg` : "载荷 未知";
     const idText = target.registered ? `${target.pilotName}（${target.planCode}）` : "身份待核验";
     document.getElementById("detailMetaLine").textContent = `${target.modelName} · ${idText} · ${batText} · ${loadText}`;
 
@@ -622,10 +653,12 @@
           ? `远离铁路 ${rateAbs} m/s`
           : pred.trendState;
 
-    document.getElementById("metricTtc100").textContent = risk.ttc100Text;
+    // 近轨时间与列车交叠优先，完整来源保留在展开区。
+    const entryTime=t=>t==null?"60 秒内未预计进入":t===0?"已进入":t.toFixed(1)+" 秒后";
+    document.getElementById("metricTtc100").textContent = entryTime(pred.ttc100);
     document.getElementById("metricMinDist").textContent = `60s 预测最近 ${pred.minDist.toFixed(1)} m`;
 
-    document.getElementById("metricTtc30").textContent = risk.ttc30Text;
+    document.getElementById("metricTtc30").textContent = entryTime(pred.ttc30);
     document.getElementById("metricVcapText").textContent =
       `可用空速上限 ${pred.cap.toFixed(2)} m/s${pred.saturated ? " · 抗风饱和" : ""}`;
 
@@ -636,7 +669,7 @@
       : `模拟输入 · ${target.sourceText} · 最近观测 ${obsAge}s 前`;
 
     // 渲染未来 60 秒距离趋势曲线
-    window.CloseupGraphics.renderDistanceTrendChart(distanceTrendCanvas, target);
+    if(document.getElementById("forecastDetail").open) window.CloseupGraphics.renderDistanceTrendChart(distanceTrendCanvas, target);
 
     // 风险依据列表、分级响应徽章、多手段预演比选表与辅助决策建议
     const tierBadge = document.getElementById("responseTierBadge");
@@ -656,6 +689,8 @@
     const cmListEl = document.getElementById("cmPreviewList");
     const cms = pred.countermeasures || [];
     const showCmTable = risk.rank >= 2 || (target.disposition.stage !== "idle" && target.disposition.stage !== "cleared");
+    document.getElementById("comparisonDetail").hidden=!showCmTable || !cms.length;
+    document.getElementById("verifyStepper").hidden=target.disposition.stage==="idle";
     cmListEl.hidden = !showCmTable;
     if (showCmTable && cms.length > 0) {
       // 精选展示最具代表性的候选手段（当前推荐 + 可用手段 + 典型受限淘汰对比项）
@@ -709,10 +744,15 @@
     const isForcedLanded = obs.mode === "forced_landed";
     const isIdleNormal = risk.rank === 1 && target.disposition.stage === "idle" && obs.mode !== "controlled_landed";
     btnNotice.disabled = Boolean(frame.reviewMode || isForcedLanded || isIdleNormal);
+    document.getElementById("manualTrain").disabled=frame.reviewMode;
     btnRail.disabled = Boolean(frame.reviewMode);
+    // 常态时不突出调整列车的操作，保留在下方手动演练中。
+    const controls=btnRail.parentElement;
+    controls.hidden=isIdleNormal;
+    document.getElementById("manualTrain").hidden=!isIdleNormal;
 
-    btnNotice.textContent = risk.primaryActionLabel || "维持常态跟踪";
-    btnRail.textContent = target.disposition.railDutyNotified ? "已启动列车限速协同" : "列车限速 / 通报行车";
+    btnNotice.textContent = (risk.primaryActionLabel || "维持常态跟踪").replace(/^执行[一二三]级[：:]\s*/, "");
+    btnRail.textContent = target.disposition.railDutyNotified ? "已通报行车" : "模拟通报行车";
 
     // 四步核销进度条高亮
     const st = target.disposition.stage;
@@ -978,6 +1018,7 @@
     const sectionsXY = world.getExposedSectionsXY();
     const setup = {
       start: sandboxBaseline.startCoord,
+      symbol:sandboxBaseline.symbol || "sprayer",job:sandboxBaseline.job,
       waypoints: sandboxBaseline.waypointsLL,
       originReturnLL: sandboxBaseline.waypointsLL?.[0] || sandboxBaseline.startCoord,
       guideTarget: sandboxBaseline.guideTargetLL,
@@ -1021,7 +1062,7 @@
     const fieldOnly = sandboxBaseline.kind==="field";
     routeToggle.disabled = !fieldOnly;
     if (!fieldOnly) routeToggle.checked = false;
-    document.getElementById("routeHint").textContent = fieldOnly ? "黄线 · 1 → 2 → 3 → 4 → 1" : "选田后查看";
+    document.getElementById("routeHint").textContent = fieldOnly ? "黄线 · 田内往返作业" : "选田后查看";
     document.getElementById("trialLegend").hidden = routeToggle.checked;
     if (routeToggle.checked) document.getElementById("sbStageTitle").textContent =
       sandboxBaseline.fieldCode + " · " + sandboxBaseline.fieldName + "　田界与计划作业航线";
@@ -1126,7 +1167,7 @@
     `;
 
     document.getElementById("planWindCompareHint").textContent =
-      `当前走廊实时风速 ${frame.wind.speed.toFixed(1)} m/s（${frame.wind.bearingText}），高于机型抗风上限的待飞计划建议提前协调改期`;
+      `当前模拟风速 ${frame.wind.speed.toFixed(1)} m/s（${frame.wind.bearingText}），改期建议另核对整段模拟风雨、作业时长、飞手和地块占用`;
 
     const tbody = document.getElementById("plansTableBody");
     const planRowsHtml = frame.plans
@@ -1146,7 +1187,7 @@
           actionBtns = `<button type="button" class="btn-primary btn-xs" data-reply="${p.planId}" data-accept="yes">模拟确认</button>
             <button type="button" class="btn-subtle btn-xs" data-reply="${p.planId}" data-accept="no">模拟拒绝</button>`;
         } else if (p.status.startsWith("待飞")) {
-          actionBtns = `<button type="button" class="btn-warn btn-xs" data-resched-plan="${p.planId}">建议改期</button>`;
+          actionBtns = `<button type="button" class="btn-warn btn-xs" data-resched-plan="${p.planId}">${p.advice?.from ? "建议 "+p.advice.from+"–"+p.advice.to : p.advice?.original?.reasons.length ? "需人工复核" : "查看建议"}</button>`;
         }
 
         return `
@@ -1156,7 +1197,7 @@
             <td>${p.pilotName}<br/><span class="muted-hint">${p.phone}</span></td>
             <td>${p.uavModel}<br/><span class="muted-hint">${p.windLimit == null ? "沙盘模拟" : "上限 "+p.windLimit.toFixed(1)+" m/s"}</span></td>
             <td>${p.timeWindow}</td>
-            <td><span class="risk-pill ${statusTone}">${p.status}</span>${outside ? '<small class="pending-shift">计划时段外</small>' : ""}${p.pendingWindow ? `<small class="pending-shift">待回执 · ${p.pendingWindow}</small>` : ""}</td>
+            <td><span class="risk-pill ${statusTone}">${p.status}</span>${p.shiftWarning ? '<small class="pending-shift">人工时段待复核 · '+p.shiftWarning+'</small>' : ""}${outside ? '<small class="pending-shift">计划时段外</small>' : ""}${p.pendingWindow ? `<small class="pending-shift">待回执 · ${p.pendingWindow}</small>` : ""}</td>
             <td>${actionBtns}</td>
           </tr>
         `;

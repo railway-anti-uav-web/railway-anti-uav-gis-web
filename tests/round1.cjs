@@ -1,7 +1,9 @@
 // 第一轮一致性检查：直接运行浏览器使用的模拟模块，无需地图、网络或密钥。
 const assert = require("node:assert/strict");
 global.window = global;
-for (const file of ["physics_engine", "geo_data", "candidate_fields_data", "realtime_world"]) {
+global.ExerciseCore=require("../js/exercise_core.js");
+global.PhysicsEngine=require("../js/physics_engine.js");
+for (const file of ["geo_data", "candidate_fields_data", "realtime_world"]) {
   require("../js/" + file + ".js");
 }
 const world = createRealtimeWorld();
@@ -33,10 +35,12 @@ function checkPath(code, points) {
 assert.equal(CANDIDATE_FIELDS.length,157);
 for (const field of CANDIDATE_FIELDS) {
   const route = PhysicsEngine.buildFieldWorkRoute(field.coords,world.getExposedSectionsXY());
-  assert.equal(route.waypointsLL.length,4);
+  assert(route.waypointsLL.length>=8 && route.waypointsLL.length%4===0);
   checkPath(field.code,route.waypointsLL);
 }
 for (const t of RAILWAY_GEO.aircraftTemplates.filter(t=>t.symbol==="sprayer")) {
+  const actual=frame().targets.find(v=>v.id===t.id);
+  checkPath(t.fieldCode,[t.start,...actual.waypointsLL]);
   checkPath(t.fieldCode,t.waypoints);
   checkPath(t.fieldCode,[t.start,t.waypoints[0]]);
 }
