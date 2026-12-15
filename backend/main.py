@@ -1,10 +1,10 @@
-"""FastAPI 本地入口。只注册已迁移功能，不启动世界时钟或修改网页。"""
+"""创建 FastAPI 应用，将模型接口挂到 /api/v1，并提供 /health 检查服务状态。"""
 
 from fastapi import FastAPI
 
 from .api import router
 
-app = FastAPI(title="民用作业演练模型", version="0.1.0", redoc_url=None)
+app = FastAPI(title="铁路低空安全监测与预测系统", version="0.2.0", redoc_url=None)
 app.include_router(router, prefix="/api/v1")
 
 

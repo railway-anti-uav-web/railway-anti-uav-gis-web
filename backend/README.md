@@ -1,6 +1,6 @@
-# 后端 · Python 第一、二阶段
+# 铁路低空安全监测与预测系统 · Python 后端
 
-当前 FastAPI 独立提供普通作业、机体性能、吹向换算和模拟天气表。浏览器仍由原 JS 驱动。启动后端无需打开网页，直接双击原 index.html 同样无需启动后端。
+当前 FastAPI 独立提供作业轨迹、机体性能、吹向换算、模拟天气表、风险评估、列车运行和作业改期。浏览器仍由原 JS 驱动。启动后端无需打开网页，直接双击原 index.html 同样无需启动后端。
 
 ## 启动
 
@@ -35,4 +35,4 @@ Get-Content -Encoding utf8 backend/example.jsonl | node backend/model.cjs
 
 - [main.py](main.py) 创建应用、挂载路由、提供健康检查。无启动时的仿真副作用。另一个 FastAPI 工程只需引入 [api](api/README.md) 的 router 并明确前缀。
 - [模型库](../model_library/README.md) 只要求 Python 标准库，可不带 Web 层导入。当前 work 为单架次、固定风、给定航点的独立试算。状态由每个请求创建并随请求结束丢弃。
-- [后续目录](../docs/README.md) 未加载进服务。旧 Node 的 classify、advise 保留原实现，本阶段没有 Python 版本。尚无数据库、WebSocket、平台通信或实际监测接入。
+- [后续目录](../docs/README.md) 未加载进服务。旧 Node 的 work、classify、advise 均有 Python 入口。新增的列车与回执接口取自原网页，路由在 [phase3.py](api/phase3.py)。尚无数据库、WebSocket、平台通信或实际监测接入。

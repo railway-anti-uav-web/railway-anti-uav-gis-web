@@ -4,7 +4,7 @@ const readline = require("node:readline");
 const core = require("../js/exercise_core");
 const engine = require("../js/physics_engine");
 
-// 仅处理民用作业模拟。限制单次规模，避免将缺失数据解读为低风险。
+// 按 operation 选择改期建议、风险评估或作业轨迹计算，并检查该操作所需的输入字段。
 function run({operation, input}) {
   if(!input || typeof input!=="object") throw Error("缺少输入");
   if(operation==="advise") {

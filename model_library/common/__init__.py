@@ -1,8 +1,9 @@
-"""统一民用演练模型数据。冻结对象，避免预测分支改写原任务。"""
+"""定义任务、位置和整秒快照等共享数据类型，并提供与 JS 一致的向量长度和数字格式化函数。"""
 
 from dataclasses import dataclass
 from typing import Literal
 from math import sqrt
+from decimal import Decimal, ROUND_HALF_UP, localcontext
 
 DT = 0.1  # 与 JS 的物理步长保持一致，单位秒。
 Symbol = Literal["sprayer", "camera", "cargo"]
@@ -81,3 +82,24 @@ def magnitude(x: float, y: float) -> float:
         return 0.0
     a, b = x / scale, y / scale
     return sqrt(a * a + b * b) * scale
+
+
+def js_fixed(number: float, digits: int) -> str:
+    """按 Number.toFixed 的浮点原值舍入，保留计时和显示用的尾零。"""
+    with localcontext() as context:
+        context.prec = 340
+        value = Decimal.from_float(float(number) if number else 0.0)
+        return format(value.quantize(Decimal(1).scaleb(-digits), rounding=ROUND_HALF_UP), "f")
+
+
+def js_text(value) -> str:
+    """按 JS 字符串插值显示普通数值，避免整数多出 .0 或小数转为指数。"""
+    if value is None:
+        return "null"
+    if isinstance(value, float):
+        if not value:
+            return "0"
+        if 1e-6 <= abs(value) < 1e21:
+            return str(int(value)) if value.is_integer() else format(Decimal(str(value)), "f")
+        return str(value).replace("e-0", "e-")
+    return str(value)

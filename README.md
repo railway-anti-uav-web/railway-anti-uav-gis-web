@@ -1,10 +1,12 @@
-# 铁路低空安全监测与预测系统（三河站—大杨家坳段）
+# 铁路低空安全监测与预测系统
+
+演练区段为三河站—大杨家坳段。
 
 直接打开 `index.html` 可以使用随项目提供的参考底图。完整离线瓦片、目录索引和高清拼接图放在本机的 `offline_map/`。已有离线资源可复制到该目录。需要重新下载时，请先设置环境变量 `TIANDITU_WEB_SERVICE_KEY`，再运行 `python scripts/download_tdt.py`。当前分支沿用已有天地图浏览器配置。
 
 面向合武铁路三河站—大杨家坳走廊（约 5–10 km 尺度）的低空无人机持续实时监测、滚动 60 秒轨迹快进预测与辅助决策演示前端。本地演练可双击打开，部分模型也可独立用 Node 运行。TokSim 接口尚待核实。
 
-## Python 重构 · 第 1、2 阶段
+## Python 重构 · 第 1 至 3 阶段
 
 [总体框架与进度](docs/README.md) · [后端启动](backend/README.md) · [接口字段](backend/api/README.md) · [回归测试](tests/README.md)
 
@@ -17,8 +19,11 @@
 | [environment](model_library/environment/__init__.py) | [风向转换和分时天气](model_library/environment/README.md) |
 | [behavior](model_library/behavior/__init__.py) | [植保、旅拍和吊运的行为转换](model_library/behavior/README.md) |
 | [trajectory](model_library/trajectory/__init__.py) | [单步运动、航点推进和整秒轨迹](model_library/trajectory/README.md) |
+| [risk](model_library/risk/__init__.py) | [风险等级和原因](model_library/risk/README.md) |
+| [railway](model_library/railway/__init__.py) | [车序、变速与逐秒时刻表](model_library/railway/README.md) |
+| [decision](model_library/decision/__init__.py) | [作业改期、占用和回执复核](model_library/decision/README.md) |
 
-以 `ca6ba17` 普通民用作业为迁移基线。风险模型、列车、改期、地图航线生成、完整滚动预测与多机时钟仍由旧代码执行。下文介绍现有网页与 Node 版本。
+以 `ca6ba17` 的 JS 为对照。Python 可独立执行上述计算，网页仍使用原 JS。地图航线生成、完整滚动预测与多机时钟尚未迁移。下文介绍现有网页与 Node 版本。
 
 ## 1. 核心架构与设计原则
 
@@ -41,16 +46,16 @@
 
 ## 3. 目录与代码结构
 
-- [index.html](file:///D:/铁路反无/railway-anti-uav-gis-web/index.html)：三大工作区结构与零草稿话术的业务界面骨架
-- [agent.md](file:///D:/铁路反无/railway-anti-uav-gis-web/agent.md)：工程架构分层、界面文案红线与中文注释规范
-- [css/style.css](file:///D:/铁路反无/railway-anti-uav-gis-web/css/style.css)：全视口严格防溢出栅格布局、高对比战术配色与响应式样式（适配 `1280px–2560px`）
-- [js/physics_engine.js](file:///D:/铁路反无/railway-anti-uav-gis-web/js/physics_engine.js)：局部平面投影、电量/载荷空速上限 `V_cap`、风矢量合成、短隧豁免露头段距离解算及地块航线生成
-- [js/geo_data.js](file:///D:/铁路反无/railway-anti-uav-gis-web/js/geo_data.js)：三河站—大杨家坳铁路露头段与短隧坐标、既有设施、重点地块及初始报备计划数据
-- [js/candidate_fields_data.js](file:///D:/铁路反无/railway-anti-uav-gis-web/js/candidate_fields_data.js)：走廊沿线 157 处影像初筛候选田块多边形数据（重点候选 14 处、条件关注 58 处、一般候选 53 处、范围待核 32 处）
-- [js/realtime_world.js](file:///D:/铁路反无/railway-anti-uav-gis-web/js/realtime_world.js)：无限连续实时世界、连续列车调度器、每秒滚动 60 秒快进预测器、动态风险分级与四步核销状态机（本地演练结构）
-- [js/map_view.js](file:///D:/铁路反无/railway-anti-uav-gis-web/js/map_view.js)：Leaflet 全局走廊地图、离线瓦片跨级无损下钻、分档预警带、列车与目标动态图层
-- [js/closeup_view.js](file:///D:/铁路反无/railway-anti-uav-gis-web/js/closeup_view.js)：250 m 局部近景预测画布、60 秒距轨距离趋势曲线与沙盘 A/B 双方案对比绘图引擎
-- [js/app_controller.js](file:///D:/铁路反无/railway-anti-uav-gis-web/js/app_controller.js)：三大工作区交互绑定、主循环驱动与快照历史回看控制器
+- [index.html](index.html)：三大工作区结构与零草稿话术的业务界面骨架
+- [agent.md](agent.md)：工程架构分层、界面文案红线与中文注释规范
+- [css/style.css](css/style.css)：全视口严格防溢出栅格布局、高对比战术配色与响应式样式（适配 `1280px–2560px`）
+- [js/physics_engine.js](js/physics_engine.js)：局部平面投影、电量/载荷空速上限 `V_cap`、风矢量合成、短隧豁免露头段距离解算及地块航线生成
+- [js/geo_data.js](js/geo_data.js)：三河站—大杨家坳铁路露头段与短隧坐标、既有设施、重点地块及初始报备计划数据
+- [js/candidate_fields_data.js](js/candidate_fields_data.js)：走廊沿线 157 处影像初筛候选田块多边形数据（重点候选 14 处、条件关注 58 处、一般候选 53 处、范围待核 32 处）
+- [js/realtime_world.js](js/realtime_world.js)：无限连续实时世界、连续列车调度器、每秒滚动 60 秒快进预测器、动态风险分级与四步核销状态机（本地演练结构）
+- [js/map_view.js](js/map_view.js)：Leaflet 全局走廊地图、离线瓦片跨级无损下钻、分档预警带、列车与目标动态图层
+- [js/closeup_view.js](js/closeup_view.js)：250 m 局部近景预测画布、60 秒距轨距离趋势曲线与沙盘 A/B 双方案对比绘图引擎
+- [js/app_controller.js](js/app_controller.js)：三大工作区交互绑定、主循环驱动与快照历史回看控制器
 
 ## 4. 运行与快速验证指引
 
@@ -98,7 +103,7 @@
 ### 模型复用与迁移
 
 - [运动学与任务](js/physics_engine.js) 负责普通作业一步推进。[规则模块](js/exercise_core.js) 提供 classify、advise、sequenceTrains。列车按同向、同线、分段匀速的演练假设保持先后关系，检查进段和出段时差，采用 12 秒示例间隔。在途后车需要减速时保持当前位置。没有模拟真实闭塞、车长、加减速和调度规章。
-- [本地模型进程](backend/model.cjs) 可独立计算民用作业、已有预测指标的四级分类和改期建议。输入输出为逐行 JSON。work 用米制平面航点和米每秒风矢量，classify 读取预测摘要，ttc100 和 ttc30 为秒，null 表示窗口内未预计进入。advise 用当天 HH:MM 与 m/s。详见 [三项输入](backend/example.jsonl)。浏览器直接调用同一份计算代码，完整时钟、场景、滚动预测和历史仍由网页维护。
+- [本地模型进程](backend/model.cjs) 可独立计算作业轨迹、已有预测指标的四级分类和改期建议。输入输出为逐行 JSON。work 用米制平面航点和米每秒风矢量，classify 读取预测摘要，ttc100 和 ttc30 为秒，null 表示窗口内未预计进入。advise 用当天 HH:MM 与 m/s。详见 [三项输入](backend/example.jsonl)。浏览器直接调用同一份计算代码，完整时钟、场景、滚动预测和历史仍由网页维护。
 - 后续先将时钟、架次和状态快照交给服务端统一持有，用同一批输入对比网页与服务端逐秒结果。取得 TokSim 实际接口文档和最小样例后，逐项核对时间推进权、坐标系、对象编号、单位及事件回执，再开发适配层。尚未验证平台接口或接入真实运营系统。
 
 在工程目录用 PowerShell 运行

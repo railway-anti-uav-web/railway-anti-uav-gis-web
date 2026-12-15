@@ -27,9 +27,13 @@ class Api(unittest.IsolatedAsyncioTestCase):
     async def test_health_schema(self):
         """检查健康状态与接口清单，预留模块不提供空实现。"""
         self.assertEqual((await self.client.get("/health")).json(), {"status": "ok"})
-        paths = (await self.client.get("/openapi.json")).json()["paths"]
+        schema = (await self.client.get("/openapi.json")).json()
+        self.assertEqual(schema["info"]["title"], "铁路低空安全监测与预测系统")
+        paths = schema["paths"]
         self.assertEqual(set(paths), {"/health", "/api/v1/work", "/api/v1/performance",
-                                      "/api/v1/environment/wind", "/api/v1/environment/weather-slots"})
+                                      "/api/v1/environment/wind", "/api/v1/environment/weather-slots",
+                                      "/api/v1/classify", "/api/v1/advise", "/api/v1/reschedule",
+                                      "/api/v1/railway/sequence", "/api/v1/railway/run"})
 
     async def test_work(self):
         """作业结果与样例相符且不会修改下一请求的起点。"""

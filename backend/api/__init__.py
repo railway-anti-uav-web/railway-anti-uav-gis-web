@@ -10,7 +10,10 @@ from model_library.environment import WeatherSlot, weather_slots, wind_vector
 from model_library.trajectory import predict
 from model_library.uav_performance import compute_vcap
 
+from .phase3 import router as phase3_router
+
 router = APIRouter()
+router.include_router(phase3_router)
 Positive = Annotated[float, Field(gt=0)]
 Nonnegative = Annotated[float, Field(ge=0)]
 
@@ -98,7 +101,7 @@ def weather(spec: WeatherInput) -> list[WeatherSlot]:
 
 @router.post("/work")
 def work(spec: WorkInput) -> list[Frame]:
-    """单次普通民用作业推演。每个请求使用独立状态，返回整秒帧。"""
+    """将单架次的航点、初始资源和风矢量传给轨迹模型，返回逐秒作业状态。"""
     task = Work(spec.symbol, tuple(p.vector() for p in spec.points), spec.battery,
                 spec.payload, spec.baseSpeed, spec.ratedPayload, spec.speed)
     return predict(task, spec.wind.vector(), spec.seconds)

@@ -1,6 +1,6 @@
-# 可独立复用的民用演练模型
+# 可独立复用的演练模型
 
-调用方向为 业务适配 → 普通作业轨迹 → 行为、性能和物理步进。环境独立生成风矢量与分时表。模型库只依赖 Python 3.12 标准库，可单独复制整个 model_library 目录，在其父目录运行 Python。
+作业轨迹调用行为、性能和物理步进。作业改期使用环境生成的分时表。风险评估读取外部预测摘要，列车运行接受独立的事件表。模型库只依赖 Python 3.12 标准库，可单独复制整个 model_library 目录，在其父目录运行 Python。
 
 | 模块 | 原 JS 函数 | 输入 → 输出 |
 | --- | --- | --- |
@@ -9,6 +9,9 @@
 | [环境](environment/README.md) | windVectorFromBearing、weatherSlots | 吹向和风速 → 风矢量或模拟天气表 |
 | [行为](behavior/README.md) | createJob、advanceJob | 当前任务和位置 → 下一阶段与动作 |
 | [轨迹](trajectory/README.md) | stepKinematics、advanceRoute、model.cjs 的 work | 任务、航点、风 → 逐步位置与整秒序列 |
+| [风险评估](risk/README.md) | classify | 预测摘要、任务状态 → 四级评价和首条原因 |
+| [列车运行](railway/README.md) | sequenceTrains、getTrainsAt、班次调整 | 班次、时钟、事件 → 车序、在途位置和时刻表 |
+| [改期辅助决策](decision/README.md) | inspectWindow、advise、requestReschedule、resolveReschedule | 台账、天气、回执 → 候选窗口或计划副本 |
 
 ## 调用样例
 
