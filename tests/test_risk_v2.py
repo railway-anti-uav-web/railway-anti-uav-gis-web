@@ -86,12 +86,39 @@ class ProbabilityRules(unittest.TestCase):
         self.assertEqual(r["ruleVersion"], "risk-v2.0")
 
     def test_debounce(self):
-        """概率类等级需连续 2 次才切换；事实类立即切换。"""
-        shown, pending = debounce_rank(2, 4, 0)
-        self.assertEqual((shown, pending), (2, 1))
+        """同一候选等级连续 2 次才切换；候选变化则重新计数；事实类立即切换（复核 P13）。"""
+        shown, pending = debounce_rank(2, 4, None)
+        self.assertEqual((shown, pending), (2, {"rank": 4, "count": 1}))
         shown, pending = debounce_rank(2, 4, pending)
-        self.assertEqual((shown, pending), (4, 0))
-        self.assertEqual(debounce_rank(2, 4, 0, hard=True), (4, 0))
+        self.assertEqual((shown, pending), (4, None))
+        # ChatGPT 复现的场景：当前一级，候选依次三级、二级，不应切换。
+        shown, pending = debounce_rank(1, 3, None)
+        shown, pending = debounce_rank(shown, 2, pending)
+        self.assertEqual((shown, pending), (1, {"rank": 2, "count": 1}))
+        self.assertEqual(debounce_rank(2, 4, None, hard=True), (4, None))
+
+    def test_rare_entry_is_reported(self):
+        """1/20 进入 100 m：等级常态，但原因必须写出 1/20，不能说均未进入（复核 P11）。"""
+        preds = [fake(dist=160)] * 19 + [fake(dist=160, min_dist=90, ttc100=30)]
+        r = classify_v2(preds=preds, registered=True, sectionName="演练段")
+        self.assertEqual(r["levelText"], "常态")
+        self.assertIn("1/20", r["reasons"][0])
+        self.assertNotIn("均未进入", r["reasons"][0])
+
+    def test_dwell_counts_intervals(self):
+        """61 个采样点全在带内计 60 秒；单个边界点计 0 秒（复核 P12）。"""
+        full = fake(ttc100=0, dist=80, min_dist=80)
+        full["secSamples"] = [{"band": 1} for _ in range(61)]
+        one = fake()
+        one["secSamples"] = [{"band": 0}] * 30 + [{"band": 1}] + [{"band": 0}] * 30
+        self.assertEqual(summarize_ensemble([full])["spatial"]["dwell100Median"], 60)
+        self.assertEqual(summarize_ensemble([one])["spatial"]["dwell100Median"], 0)
+
+    def test_disposition_keeps_watch(self):
+        """处置核销进行中时，即使预测不入带也保持关注，与第一版口径一致。"""
+        r = classify_v2(preds=[fake()] * 20, registered=True, sectionName="演练段",
+                        disp={"stage": "turning_away", "recedingStreak": 1})
+        self.assertEqual(r["levelText"], "关注")
 
 
 class Ensemble(unittest.TestCase):

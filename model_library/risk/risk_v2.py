@@ -30,14 +30,22 @@ THRESHOLDS = {
 LEVELS = (("normal", "常态"), ("watch", "关注"), ("warn", "警戒"), ("high", "高危"))
 
 
-def _pct(value: float) -> str:
-    """把 0–1 的比例写成整数百分比文本。"""
-    return f"{round(value * 100)}%"
+def _pct(value: float, n: int) -> str:
+    """把 0–1 的比例写成“条数/总数（百分比）”，例如 11/20（55%）。
+
+    同时写出条数，提醒这是模拟样本里的比例，不能直接当成现场事故概率（复核 P11）。
+    """
+    return f"{round(value * n)}/{n}（{round(value * 100)}%）"
 
 
 def _dwell_seconds(pred: dict) -> int:
-    """统计单条预测中位于 100 m 带内的整秒数，没有逐秒采样时返回 0。"""
-    return sum(1 for s in pred.get("secSamples", ()) if s.get("band", 0) >= 1)
+    """统计单条预测在 100 m 带内停留的秒数，按“整秒区间”累计（复核 P12）。
+
+    第 k 秒到第 k+1 秒两个采样点都在带内，才记 1 秒：
+    全程 61 个点都在带内 → 60 秒；只有单个边界点在带内 → 0 秒。没有逐秒采样时返回 0。
+    """
+    inside = [s.get("band", 0) >= 1 for s in pred.get("secSamples", ())]
+    return sum(1 for a, b in zip(inside, inside[1:]) if a and b)
 
 
 def summarize_ensemble(preds: list[dict]) -> dict:
@@ -123,15 +131,22 @@ def _confidence(registered: bool, contactable: bool, observation_age: float,
 def classify_v2(*, preds: list[dict], registered: bool, sectionName: str, contactable: bool = True,
                 observationAge: float = 0.0, isSignalLost: bool = False,
                 isControlledLanded: bool = False, isForcedLanded: bool = False,
-                factors: list[dict] | None = None) -> dict:
+                disp: dict | None = None, factors: list[dict] | None = None) -> dict:
     """按概率规则定级。返回等级、全部命中原因（重者在前）、三类指标、可信度和规则版本。
 
-    factors 为可选的影响因素排序结果（见 factors.rank_factors），会追加为“主要影响因素”原因。
+    disp 为可选的处置状态（与第一版含义相同，stage 为 idle / cleared / 其他），
+    处置核销进行中时至少保持“关注”，与第一版口径一致。
+    factors 为可选的影响因素排序结果（见 factors.run_factor_analysis），会追加为“主要影响因素”原因。
     """
     # 先把 20 条推演汇总成指标，后面的规则只读指标，不再直接看单条轨迹。
     summary = summarize_ensemble(preds)
     sp, tm, cp, base = summary["spatial"], summary["time"], summary["capability"], summary["baseline"]
     t = THRESHOLDS
+    n = summary["sampleCount"]
+
+    def pct(value: float) -> str:
+        """本次定级统一的比例写法：条数/总数（百分比）。"""
+        return _pct(value, n)
     # 规则命中方式与第一版不同：第一版命中第一条就停；第二版把所有命中的规则都记下来，
     # 等级取其中最高的一条，原因全部保留，用户能看到“为什么”而不只是一个颜色。
     section = sectionName
@@ -161,23 +176,27 @@ def classify_v2(*, preds: list[dict], registered: bool, sectionName: str, contac
         # 4. 概率规则。后果越严重门槛越低：进核心区 30% 判高危，与列车交叠 10% 就判高危。
         #    核心区：≥30% 高危；≥5% 警戒（少数情况也值得提前处置）。
         if sp["p30"] >= t["high_p30"]:
-            add(4, "p30_high", f"{_pct(sp['p30'])} 的推演结果会进入 30 m 核心区，"
+            add(4, "p30_high", f"{pct(sp['p30'])} 的推演结果会进入 30 m 核心区，"
                                f"最早约 {js_fixed(sp['ttc30Earliest'], 0)} 秒后")
         elif sp["p30"] >= t["warn_p30"]:
-            add(3, "p30_some", f"少数推演结果（{_pct(sp['p30'])}）会进入 30 m 核心区")
+            add(3, "p30_some", f"少数推演结果（{pct(sp['p30'])}）会进入 30 m 核心区")
         #    列车交叠：≥10% 高危；只要出现过（>0）就至少关注。
         if tm["pTrain"] >= t["high_ptrain"]:
             codes = "、".join(tm["trainCodes"])
-            add(4, "train_overlap", f"{_pct(tm['pTrain'])} 的推演结果与 {codes} 次列车同段同时出现，"
+            add(4, "train_overlap", f"{pct(tm['pTrain'])} 的推演结果与 {codes} 次列车同段同时出现，"
                                     f"最早 +{tm['trainEarliestSec']} 秒")
         elif tm["pTrain"] > 0:
-            add(2, "train_overlap_low", f"个别推演结果（{_pct(tm['pTrain'])}）与列车同段同时出现")
+            add(2, "train_overlap_low", f"个别推演结果（{pct(tm['pTrain'])}）与列车同段同时出现")
         #    近轨带：≥50% 警戒（大概率会靠近）；≥10% 关注（有可能靠近）。
         if sp["p100"] >= t["warn_p100"]:
-            add(3, "p100_most", f"{_pct(sp['p100'])} 的推演结果会进入 100 m 近轨带，"
+            add(3, "p100_most", f"{pct(sp['p100'])} 的推演结果会进入 100 m 近轨带，"
                                 f"约 {js_fixed(sp['ttc100Earliest'], 0)}–{js_fixed(sp['ttc100Latest'], 0)} 秒后")
         elif sp["p100"] >= t["watch_p100"]:
-            add(2, "p100_some", f"{_pct(sp['p100'])} 的推演结果会进入 100 m 近轨带")
+            add(2, "p100_some", f"{pct(sp['p100'])} 的推演结果会进入 100 m 近轨带")
+        elif sp["p100"] > 0:
+            # 少于关注门槛但不是零：等级仍为常态，但必须如实写出“有几条进入”，不能说“均未进入”（复核 P11）。
+            add(1, "p100_rare", f"{pct(sp['p100'])} 的推演结果会进入 100 m 近轨带（低于关注门槛 "
+                                f"{round(t['watch_p100'] * 100)}%），最近 {js_fixed(sp['minDistMin'], 1)} m")
         # 5. 身份、联络、数据新鲜度与抗风能力。这些因素本身不代表会入带，最多判到“关注”，
         #    但会降低可信度，并提示值班员劝离手段可能用不上。
         #    未报备但已在 500 m 外持续远离的目标不再提示（沿用第一版口径）。
@@ -189,11 +208,14 @@ def classify_v2(*, preds: list[dict], registered: bool, sectionName: str, contac
         if not isSignalLost and observationAge >= t["stale_sec"]:
             add(2, "stale", f"观测已 {js_fixed(observationAge, 1)} 秒未更新")
         if cp["saturatedShare"] >= t["saturated_share"] and base["closingRateMps"] > 0.14:
-            add(2, "saturated", f"{_pct(cp['saturatedShare'])} 的推演结果空速达到上限"
+            add(2, "saturated", f"{pct(cp['saturatedShare'])} 的推演结果空速达到上限"
                                 f"（{cp['cap']} m/s），抗风余量不足、正向铁路漂移")
+        # 6. 处置核销进行中：沿用第一版口径，尚未解除前至少保持“关注”，不会因为预测变好就提前变回常态。
+        if disp and disp.get("stage") not in (None, "idle", "cleared"):
+            add(2, "disposition", f"处置核销进行中（连续远离观测 {disp.get('recedingStreak', 0)}/3 次）")
 
     if not reasons:
-        add(1, "clear", f"距{section} {js_fixed(dist, 1)} m，{summary['sampleCount']} 次推演均未进入 100 m 近轨带"
+        add(1, "clear", f"距{section} {js_fixed(dist, 1)} m，{n} 次推演均未进入 100 m 近轨带"
                         f"（最近 {js_fixed(sp['minDistMin'], 1)} m）")
 
     # 已落地时等级只看落地规则；其余情况取全部命中规则的最高等级。
@@ -216,21 +238,24 @@ def classify_v2(*, preds: list[dict], registered: bool, sectionName: str, contac
             "thresholds": dict(THRESHOLDS)}
 
 
-def debounce_rank(previous_rank: int | None, candidate_rank: int, pending: int, *,
-                  need: int = 2, hard: bool = False) -> tuple[int, int]:
-    """实时监测用的防闪烁处理。候选等级连续 need 次与当前不同才切换。
+def debounce_rank(previous_rank: int | None, candidate_rank: int, pending: dict | None, *,
+                  need: int = 2, hard: bool = False) -> tuple[int, dict | None]:
+    """实时监测用的防闪烁处理：**同一个**候选等级连续 need 次出现才切换（复核 P13）。
 
+    pending 记录待切换的等级及其连续次数 {"rank": 等级, "count": 次数}，首次传 None。
+    例如当前关注，候选依次为高危、警戒：两次候选不同，计数重新开始，仍显示关注。
     hard 为真表示等级来自已发生的事实（如已进核心区、已迫降），立即切换。
-    返回 (显示等级, 新的待切换计数)。
+    返回 (显示等级, 新的 pending)。
     """
-    # 首次评估、事实类变化或等级没变：直接采用，并清零计数。
+    # 首次评估、事实类变化或等级没变：直接采用，并清空待切换记录。
     if previous_rank is None or hard or candidate_rank == previous_rank:
-        return candidate_rank, 0
-    # 概率类变化：先记一次“待切换”，连续达到 need 次才真正切换，避免 20 次抽样的波动导致颜色闪烁。
-    pending += 1
-    if pending >= need:
-        return candidate_rank, 0
-    return previous_rank, pending
+        return candidate_rank, None
+    # 概率类变化：只有和上次待切换的是同一个等级时才累计；候选变了就从 1 重新计，
+    # 避免 20 次抽样的波动导致颜色闪烁。
+    count = pending["count"] + 1 if pending and pending["rank"] == candidate_rank else 1
+    if count >= need:
+        return candidate_rank, None
+    return previous_rank, {"rank": candidate_rank, "count": count}
 
 
 def is_hard_fact(result: dict) -> bool:
@@ -250,5 +275,5 @@ def classify_both(*, preds: list[dict], disp: dict, registered: bool, sectionNam
                      lostDuration=observationAge)
     v2 = classify_v2(preds=preds, registered=registered, sectionName=sectionName, contactable=contactable,
                      observationAge=observationAge, isSignalLost=isSignalLost,
-                     isControlledLanded=isControlledLanded, isForcedLanded=isForcedLanded)
+                     isControlledLanded=isControlledLanded, isForcedLanded=isForcedLanded, disp=disp)
     return {"v1": v1, "v2": v2, "sameLevel": v1["rank"] == v2["rank"]}

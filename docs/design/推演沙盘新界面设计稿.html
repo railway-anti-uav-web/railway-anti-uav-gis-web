@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>推演沙盘 · 新界面设计稿</title>
+<!--
+  推演沙盘新界面设计稿（静态页面，只用于确认布局与交互，不接任何计算）。
+  示例数值取自 B 机第 30 秒（山口阵风 6.8 m/s、吹向 206°）的 Python 实算结果；
+  田块画像页的数值为示意。确认后在第 5 阶段接入后端接口。
+-->
+<style>
+  /* ---------- 整体配色：沿用现网页的深色值班台风格 ---------- */
+  :root { --bg:#0b1420; --panel:#111e2e; --line:#1f3550; --text:#d8e6f3; --sub:#8aa3bd;
+          --watch:#f5c84c; --warn:#ff9f43; --high:#ff5a67; --ok:#36d39e; --blue:#3cc8ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:13px/1.5 "Microsoft YaHei", sans-serif; }
+  header { display:flex; align-items:center; gap:24px; padding:8px 16px; border-bottom:1px solid var(--line); }
+  header .tab { padding:4px 12px; color:var(--sub); } header .tab.on { color:#fff; border-bottom:2px solid var(--blue); }
+  .bar { display:flex; align-items:center; gap:16px; padding:8px 16px; background:var(--panel); border-bottom:1px solid var(--line); }
+  .seg { display:inline-flex; border:1px solid var(--line); border-radius:6px; overflow:hidden; }
+  .seg button { background:none; border:0; color:var(--sub); padding:4px 14px; cursor:pointer; }
+  .seg button.on { background:#1b3a5c; color:#fff; }
+  .grid { display:grid; grid-template-columns:270px 1fr 360px; gap:10px; padding:10px; height:calc(100vh - 92px); }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px; overflow:auto; }
+  h3 { margin:0 0 8px; font-size:13px; color:var(--sub); font-weight:normal; }
+  .kv { display:flex; justify-content:space-between; padding:3px 0; border-bottom:1px dashed #1a2c42; }
+  .kv b { font-weight:normal; color:#fff; }
+  .chip { display:flex; align-items:center; justify-content:space-between; margin:6px 0; padding:6px 8px;
+          border:1px solid var(--line); border-radius:6px; }
+  .chip.changed { border-color:var(--watch); }
+  .chip small { color:var(--watch); }
+  input[type=range] { width:120px; }
+  .btn { display:block; width:100%; margin-top:8px; padding:8px; border-radius:6px; border:1px solid var(--blue);
+         background:#123250; color:#fff; cursor:pointer; }
+  .btn.ghost { background:none; color:var(--sub); border-color:var(--line); }
+  .note { color:var(--sub); font-size:12px; margin-top:6px; }
+  .center { display:grid; grid-template-rows:1fr 170px; gap:10px; }
+  svg text { fill:var(--sub); font-size:11px; }
+  .card { border:1px solid var(--line); border-radius:8px; padding:10px; margin-bottom:10px; }
+  .card .big { font-size:22px; color:var(--warn); }
+  .tag { display:inline-block; padding:1px 6px; border-radius:4px; font-size:11px; border:1px solid var(--line); color:var(--sub); }
+  .fbar { display:grid; grid-template-columns:90px 1fr 40px; align-items:center; gap:6px; margin:4px 0; }
+  .fbar i { display:block; height:8px; background:var(--warn); border-radius:4px; }
+  table { width:100%; border-collapse:collapse; } td, th { padding:4px 2px; text-align:left; border-bottom:1px solid #1a2c42; }
+  th { color:var(--sub); font-weight:normal; font-size:12px; }
+  tr.pick td { color:var(--ok); }
+  details summary { cursor:pointer; color:var(--sub); margin-top:6px; }
+  .hidden { display:none; }
+  .callout { position:absolute; background:#0e2238; border:1px solid var(--blue); padding:4px 8px; border-radius:6px; font-size:12px; }
+</style>
+</head>
+<body>
+<!-- 顶部三个入口不变 -->
+<header>
+  <span class="tab">实时监测</span><span class="tab on">推演沙盘</span><span class="tab">作业计划</span>
+</header>
+
+<!-- 第二行：推演对象与入口切换。两个入口共用同一套布局和流程 -->
+<div class="bar">
+  <span class="seg"><button id="tabFlight" class="on">现场飞机</button><button id="tabField">候选田块</button></span>
+  <span id="objLine">对象 <b>B 机</b> · 快照 <b>08:15:30</b> · 预测 60 秒 · 每次推演 20 次</span>
+  <span class="tag">按方案参数估算</span>
+</div>
+
+<div class="grid">
+  <!-- ========== 左侧：初始状态（只读、原始精度）+ 要研究的条件 ========== -->
+  <div class="panel">
+    <h3>① 初始状态（快照原值，只读）</h3>
+    <div class="kv"><span>位置</span><b>距桥西露头段 119.1 m</b></div>
+    <div class="kv"><span>电量</span><b>20.46 %</b></div>
+    <div class="kv"><span>载荷</span><b>17.55 kg</b></div>
+    <div class="kv"><span>风</span><b>6.8 m/s · 吹向 206°</b></div>
+    <div class="kv"><span>作业</span><b>田内往返 · 第 3 趟</b></div>
+    <div class="kv"><span>身份</span><b>已报备 · 可联系</b></div>
+    <div class="note">内部计算一律用原值；只有下面被改动的条件才替换。</div>
+
+    <h3 style="margin-top:14px">② 想研究什么（可选）</h3>
+    <div class="chip changed"><span>风速</span><input type="range" min="0" max="12" step="0.1" value="8.8"><small>已改 +2.0</small></div>
+    <div class="chip"><span>风向</span><input type="range" min="0" max="359" value="206"><span class="tag">未改</span></div>
+    <div class="chip"><span>电量</span><input type="range" min="5" max="100" value="20"><span class="tag">未改</span></div>
+    <div class="chip"><span>载荷</span><input type="range" min="0" max="30" value="17"><span class="tag">未改</span></div>
+    <div class="chip"><span>列车时刻</span><input type="range" min="-60" max="60" value="0"><span class="tag">未改</span></div>
+    <button class="btn">开始推演</button>
+    <button class="btn ghost">恢复基线</button>
+    <div class="note">点“开始推演”后，后台一次跑完：基准预测、影响因素、处置方案对比。</div>
+  </div>
+
+  <!-- ========== 中间：地图 + 距轨曲线，共用一条时间轴 ========== -->
+  <div class="center">
+    <div class="panel" style="position:relative">
+      <h3>局部地图（示意）</h3>
+      <svg viewBox="0 0 700 380" width="100%" height="92%">
+        <!-- 铁路与 30 m / 100 m 带 -->
+        <rect x="0" y="250" width="700" height="80" fill="#ff9f43" opacity=".08"/>
+        <rect x="0" y="278" width="700" height="24" fill="#ff5a67" opacity=".15"/>
+        <line x1="0" y1="290" x2="700" y2="290" stroke="#c9d6e3" stroke-width="3" stroke-dasharray="14 6"/>
+        <text x="8" y="246">100 m 近轨带</text><text x="8" y="275">30 m 核心区</text><text x="610" y="310">桥西露头段</text>
+        <!-- 田块 -->
+        <polygon points="230,40 470,40 470,150 230,150" fill="none" stroke="#3cc8ff" stroke-dasharray="4 3"/>
+        <!-- 20 次推演的可能范围（色带） -->
+        <path d="M330,150 C330,190 300,230 270,270 L250,300 L300,300 C330,250 360,200 360,150 Z" fill="#f5c84c" opacity=".18"/>
+        <!-- 基准线（不干预，灰） -->
+        <path d="M345,150 C345,190 325,225 300,262" stroke="#9aa9b8" stroke-width="2.5" fill="none"/>
+        <!-- 选中方案线（GPS 诱导降落，绿） -->
+        <path d="M345,150 C345,165 342,175 340,182" stroke="#36d39e" stroke-width="3" fill="none"/>
+        <circle cx="340" cy="182" r="5" fill="#36d39e"/>
+        <circle cx="345" cy="150" r="6" fill="#fff"/><text x="355" y="146" style="fill:#fff">B 机</text>
+        <!-- 图例 -->
+        <g transform="translate(500,40)">
+          <line x1="0" y1="0" x2="24" y2="0" stroke="#9aa9b8" stroke-width="2.5"/><text x="30" y="4">不干预（基准）</text>
+          <rect x="0" y="12" width="24" height="10" fill="#f5c84c" opacity=".4"/><text x="30" y="21">20 次推演范围</text>
+          <line x1="0" y1="34" x2="24" y2="34" stroke="#36d39e" stroke-width="3"/><text x="30" y="38">选中方案</text>
+        </g>
+      </svg>
+      <div class="callout" style="left:52%;top:56%">GPS 诱导：约 5.7 秒后在轨外受控落地</div>
+    </div>
+
+    <div class="panel">
+      <h3>未来 60 秒距轨曲线 · 时间轴 ▶ 00:00 ━━━━━━━━━━ 01:00</h3>
+      <svg viewBox="0 0 700 120" width="100%" height="110">
+        <line x1="40" y1="70" x2="690" y2="70" stroke="#ff9f43" stroke-dasharray="4 3"/><text x="0" y="74">100 m</text>
+        <line x1="40" y1="104" x2="690" y2="104" stroke="#ff5a67" stroke-dasharray="4 3"/><text x="4" y="108">30 m</text>
+        <!-- 范围带、基准、方案 -->
+        <path d="M40,58 L250,62 L690,40 L690,112 L460,112 L40,62 Z" fill="#f5c84c" opacity=".15"/>
+        <path d="M40,60 C200,62 420,66 690,72" stroke="#9aa9b8" stroke-width="2" fill="none"/>
+        <path d="M40,60 L110,58 L690,58" stroke="#36d39e" stroke-width="2.5" fill="none"/>
+        <text x="40" y="12">距轨 (m)</text><text x="650" y="12">+60 s</text>
+      </svg>
+    </div>
+  </div>
+
+  <!-- ========== 右侧：固定四张卡片，详细内容点开再看 ========== -->
+  <div class="panel" id="rightFlight">
+    <div class="card">
+      <h3>风险多高</h3>
+      <div class="big">警戒</div>
+      <div>11/20 次推演进入 100 m 近轨带 · 2/20 次进入 30 m · 列车交叠 0/20</div>
+      <div class="note">可信度：高（数据刚更新、已报备、可联系）</div>
+      <details><summary>判断依据（全部原因）</summary>
+        <div>· 少数推演结果（2/20，10%）会进入 30 m 核心区</div>
+        <div>· 11/20（55%）的推演结果会进入 100 m 近轨带，约 10–54 秒后</div>
+        <div class="note">第一版规则对照：警戒（预测 53.9 秒后进入 100 m 带）</div>
+      </details>
+    </div>
+
+    <div class="card">
+      <h3>为什么</h3>
+      <div class="fbar"><span>电量 −10%</span><i style="width:100%"></i><span>最大</span></div>
+      <div class="fbar"><span>风速 +2 m/s</span><i style="width:79%"></i><span></span></div>
+      <div class="fbar"><span>风向 −30°</span><i style="width:70%"></i><span></span></div>
+      <div class="fbar"><span>载荷 +5 kg</span><i style="width:17%"></i><span></span></div>
+      <div class="note">电量再低 10%：进 30 m 从 2/20 升到 19/20；风大 2 m/s：升到 15/20</div>
+    </div>
+
+    <div class="card">
+      <h3>什么时候</h3>
+      <div>约 <b>10–54 秒</b>后进入 100 m 带（中位 31 秒）</div>
+      <svg viewBox="0 0 300 24" width="100%"><rect x="0" y="9" width="300" height="6" fill="#1f3550"/>
+        <rect x="50" y="6" width="220" height="12" fill="#f5c84c" opacity=".5"/><line x1="155" y1="3" x2="155" y2="21" stroke="#fff"/>
+        <text x="0" y="24">0</text><text x="280" y="24">60 s</text></svg>
+    </div>
+
+    <div class="card">
+      <h3>怎么处置 <span class="tag">按方案参数估算</span></h3>
+      <table>
+        <tr><th>方案</th><th>化解</th><th>脱险</th><th>处置后</th></tr>
+        <tr class="pick"><td>★ GPS 欺骗诱导降落（二级）</td><td>18/20</td><td>≈5.7 s</td><td>警戒→</td></tr>
+        <tr><td>低功率激光眩目（三级）</td><td>18/20</td><td>≈5.1 s</td><td>警戒→</td></tr>
+        <tr><td>短信 / 电话劝离（一级）</td><td>14/20</td><td>—</td><td>警戒</td></tr>
+      </table>
+      <div class="note">推荐理由：在能化解八成以上的方案里级别最低（逐级升级）。作业会中断。</div>
+      <details><summary>其余方案与不可用原因</summary>
+        <div>声学 12/20 · 伴飞 12/20 · 不干预 9/20 · 定向电磁 8/20（起飞点在上风向，逆风飞不回去）</div>
+        <div>不可用：捕捉网（距站点 400 m，超出 220 m）；行车限速（未提供限速运行表）</div>
+      </details>
+      <button class="btn">在地图上看此方案</button>
+      <button class="btn">送回实时监测执行</button>
+      <div class="note">送回时按现场当前状态执行；若距快照已超过 30 秒或风况已变，先提示并按当前状态重算。执行后实时页同时显示“沙盘预测”和“实际轨迹”。</div>
+    </div>
+  </div>
+
+  <!-- 候选田块入口：右侧换成田块画像四张卡片（数值为示意） -->
+  <div class="panel hidden" id="rightField">
+    <div class="card">
+      <h3>这块田风险多高</h3>
+      <div class="big">排名 3 / 41（已评估）</div>
+      <div>384 次推演中 22% 进入 100 m 带，6% 进入 30 m</div>
+      <div class="note">田界来自影像初筛，未经实地核验；比例为模拟样本统计</div>
+    </div>
+    <div class="card">
+      <h3>什么条件下容易出问题</h3>
+      <div class="fbar"><span>风速 9 m/s</span><i style="width:90%"></i><span>48%</span></div>
+      <div class="fbar"><span>吹向 180°</span><i style="width:75%"></i><span>40%</span></div>
+      <div class="fbar"><span>电量 20%</span><i style="width:60%"></i><span>32%</span></div>
+    </div>
+    <div class="card">
+      <h3>哪段航线</h3>
+      <div>第 1 趟（离铁路最近）进带 41% · 第 3 趟 18% · 第 6 趟 4%</div>
+    </div>
+    <div class="card">
+      <h3>代表性记录</h3>
+      <div>风速 9 m/s · 吹向 180° · 电量 20% · 第 1 趟出发 → 最近 24 m</div>
+      <button class="btn">在地图上回放</button>
+      <button class="btn">以此条件试飞一架（加入实时监测）</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  // 设计稿内的入口切换：只切换右侧卡片和标题，演示两个入口共用一套布局。
+  const tabFlight = document.getElementById("tabFlight"), tabField = document.getElementById("tabField");
+  function show(field) {
+    tabFlight.classList.toggle("on", !field); tabField.classList.toggle("on", field);
+    document.getElementById("rightFlight").classList.toggle("hidden", field);
+    document.getElementById("rightField").classList.toggle("hidden", !field);
+    document.getElementById("objLine").innerHTML = field
+      ? "对象 <b>候选田块 2-31 · 杨家脑东侧田</b> · 条件网格 4 风速 × 8 风向 × 2 电量 · 6 个出发位置"
+      : "对象 <b>B 机</b> · 快照 <b>08:15:30</b> · 预测 60 秒 · 每次推演 20 次";
+  }
+  tabFlight.onclick = () => show(false);
+  tabField.onclick = () => show(true);
+</script>
+</body>
+</html>
