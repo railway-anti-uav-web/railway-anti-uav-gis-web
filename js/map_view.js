@@ -155,7 +155,7 @@ window.createCorridorMap = function createCorridorMap(options = {}) {
       options.onTileStatus?.("当前底图：本地参考卫星影像");
     }
   }
-  setBaseTileMode("online");
+  setBaseTileMode(options.initialTiles || "online");
 
   // 建立分层图层组，便于在顶栏「图层」菜单中独立控制显隐
   const layerGroups = {
@@ -259,7 +259,8 @@ window.createCorridorMap = function createCorridorMap(options = {}) {
   // 监听候选田块弹窗内的“转入沙盘推演”按钮
   map.on("popupopen", e => {
     const btn = e.popup.getElement()?.querySelector("[data-jump-sandbox]");
-    if (btn) {
+    if (btn && options.readOnly) btn.hidden = true;
+    if (btn && !options.readOnly) {
       btn.onclick = () => {
         const code = btn.getAttribute("data-jump-sandbox");
         map.closePopup();
@@ -423,7 +424,7 @@ window.createCorridorMap = function createCorridorMap(options = {}) {
       }
 
       // 选中目标处在警戒/高危或撤离中时，标出绿色退避引导目标点
-      if (isSel && (t.risk?.rank >= 3 || t.disposition?.stage !== "idle")) {
+      if (isSel && t.guideTargetLL && (t.risk?.rank >= 3 || t.disposition?.stage !== "idle")) {
         L.circleMarker(t.guideTargetLL, {
           radius: 5,
           color: "#36d39e",

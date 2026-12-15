@@ -145,25 +145,31 @@ class Scenario(Input):
         return self
 
 
+def prepare(spec: Scenario, *, event_limit: int | None = None) -> tuple[World, list[dict]]:
+    """批量复跑和持续监测共用同一套初值、事件及坐标转换规则。"""
+    track = Track(**spec.track.model_dump()) if spec.track else None
+    world = World(track.length if track else spec.length, track=track, speed=spec.wind.speed, event_limit=event_limit,
+                  bearing=spec.wind.bearing, auto_weather=spec.autoWeather,
+                  launches=tuple(Launch(item.planId, item.id, item.work.task(item.home))
+                                 for item in spec.launches),
+                  plans=[row.model_dump(exclude_unset=True) for row in spec.plans])
+    events = []
+    for item in spec.events:
+        if isinstance(item, Join):
+            events.append(dict(at=item.at, action=item.action, id=item.id, work=item.work.task(item.home),
+                               registered=item.registered))
+        elif isinstance(item, PilotTurn):
+            events.append({**item.model_dump(), "goal": item.goal.vector() if item.goal else None})
+        else:
+            events.append(item.model_dump())
+    return world, events
+
+
 @router.post("/run")
 def run(spec: Scenario) -> dict:
     """按请求新建演练。一次请求内多架飞机和列车共用同一时刻，结束后释放实例。"""
     try:
-        track = Track(**spec.track.model_dump()) if spec.track else None
-        world = World(track.length if track else spec.length, track=track, speed=spec.wind.speed, event_limit=None,
-                      bearing=spec.wind.bearing, auto_weather=spec.autoWeather,
-                      launches=tuple(Launch(item.planId, item.id, item.work.task(item.home))
-                                     for item in spec.launches),
-                      plans=[row.model_dump(exclude_unset=True) for row in spec.plans])
-        events = []
-        for item in spec.events:
-            if isinstance(item, Join):
-                events.append(dict(at=item.at, action=item.action, id=item.id, work=item.work.task(item.home),
-                                   registered=item.registered))
-            elif isinstance(item, PilotTurn):
-                events.append({**item.model_dump(), "goal": item.goal.vector() if item.goal else None})
-            else:
-                events.append(item.model_dump())
+        world, events = prepare(spec)
         return replay(world, spec.seconds, events, forecast_at=spec.forecastAt)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error

@@ -4,7 +4,7 @@
 
 [阶段进度](03_阶段进度与修改清单.md) · [三个界面分工](02_三个界面分工与数据流.md) · [模型索引](../model_library/README.md)
 
-**这次迁移把计算从页面依赖中拆了出来。** 打开网页仍由浏览器运行原 JS。独立启动 Python 后，可以直接给模型或接口传入相同参数，核对计算结果。两边各自运行，页面目前不会自动读到 Python 的结果。
+**本地文件和后端网页有两个入口。** 双击 index.html 使用原 JS。启动后端后访问 [/monitor](http://127.0.0.1:8000/monitor)，由 Python 推进时间，网页只读显示。详见 [5.1 服务说明](../backend/services/README.md)。
 
 ## 1. 原有代码去哪里了
 
@@ -85,7 +85,7 @@ Set-Location -LiteralPath 'D:\铁路反无\railway-anti-uav-gis-web'
 
 | 接口分组 | 路径，统一加 `/api/v1` 前缀 | 不能据此推断的能力 |
 | --- | --- | --- |
-| 连续演练 | `/engine/run` | 单次批量运行，尚未向网页持续推送 |
+| 连续演练 | `/engine/run` | 单次批量运行，不改变监测页状态 |
 | 作业与环境 | `/performance`、`/work`、`/environment/wind`、`/environment/weather-slots` | 单架次试算不会让全场时钟持续走动 |
 | 空间 | `/spatial/field-route`、`/spatial/nearest` | 田界与线路需要调用方提供，候选田几何没有经过现场测绘验证 |
 | 列车 | `/railway/sequence`、`/railway/run` | 一次调用的队列不会自动加入网页 |
@@ -97,4 +97,4 @@ Set-Location -LiteralPath 'D:\铁路反无\railway-anti-uav-gis-web'
 
 ## 4. 后续如何将计算切到后端
 
-第 4 阶段先让 Python 在独立进程中维护一场连续演练，再把相同操作和时刻送给 JS 与 Python，对照全场状态。第 5 阶段才让浏览器订阅后端结果。切换后由后端持有演练时钟，前端负责输入和显示。保留旧版作为对照入口，避免同一场演练在两端各走一次。具体顺序见 [阶段清单](03_阶段进度与修改清单.md)。
+第 4 阶段先让 Python 在独立进程中维护一场连续演练，再把相同操作和时刻送给 JS 与 Python，对照全场状态。第 5.1 阶段增加 GET `/api/v1/monitor/snapshot`，由监测页轮询后端结果。切换后由后端持有演练时钟，前端负责输入和显示。保留旧版作为对照入口，避免同一场演练在两端各走一次。具体顺序见 [阶段清单](03_阶段进度与修改清单.md)。

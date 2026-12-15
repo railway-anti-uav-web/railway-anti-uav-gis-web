@@ -1,6 +1,14 @@
 # 验证方法
 
-在仓库根目录执行。Python 环境准备见 [后端说明](../backend/README.md)。与 JS 对照需要 Node.js 在 PATH 中，脚本只使用 Node 内置库。测试不会启动前端、连接外部平台或读写离线地图。
+在仓库根目录执行。Python 环境准备见 [后端说明](../backend/README.md)。与 JS 对照需要 Node.js 在 PATH 中，下列回归脚本只使用 Node 内置库，不启动浏览器。另有可选的浏览器检查。
+
+## 第 5.1 阶段监测页
+
+[test_monitor.py](test_monitor.py) 使用可控时钟，在第 0、29、30、31、40、68、90、91 秒对照隔离复跑。其他检查覆盖并发读取、页面资源、缓存和只读约束。
+
+可选的 [monitor_browser.cjs](monitor_browser.cjs) 使用本机 Chrome 和可由 Node 加载的 playwright。启动单进程后端后执行 `node tests/monitor_browser.cjs`。默认访问 127.0.0.1 的 8000 端口。MONITOR_PORT 可另指定端口，CHROME_PATH 指定浏览器路径。设置 MONITOR_SCREEN 为 .png 输出路径并从新进程启动时，还会在第 25 秒及切风后截图核对。脚本拦截浏览器外部请求，仅模拟本页断线。
+
+## 常规回归
 
 ~~~powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -v
