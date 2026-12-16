@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>铁路低空安全监测与预测系统 · 三河站—大杨家坳段</title>
   <link rel="stylesheet" href="./vendor/leaflet.css" />
-  <link rel="stylesheet" href="./css/style.css?v=20261216d" />
+  <link rel="stylesheet" href="./css/style.css?v=20261216e" />
 </head>
 <body>
   <div class="app-shell">
@@ -401,22 +401,36 @@
     </main>
 
     <!-- ========================================================= -->
-    <!-- 工作区 2：推演沙盘（快照克隆 A/B 变量对比与候选田块检验） -->
+    <!-- 工作区 2：推演沙盘（原始精度快照 + 20 次扰动四卡片分析 + 157 候选田块画像） -->
     <!-- ========================================================= -->
     <main class="workspace-page" id="pageSandbox" hidden>
+      <!-- Python 后端模式顶部第二栏：现场飞机 / 候选田块双入口切换（本地 file:// 模式隐藏） -->
+      <div class="sb-topbar" id="sbTopBar">
+        <div class="sb-seg-tabs" role="tablist" aria-label="推演对象来源">
+          <button type="button" class="sb-seg-btn is-on" id="sbTabFlight">现场飞机</button>
+          <button type="button" class="sb-seg-btn" id="sbTabField">候选田块（157 处）</button>
+        </div>
+        <span class="sb-obj-line" id="sbObjLine">对象 <b>B 机</b> · 预测 60 秒 · 每次推演 20 次</span>
+        <span class="sb-status-tag" id="sbStatusTag">按方案参数估算</span>
+      </div>
+
       <div class="sandbox-layout">
         <!-- 左侧沙盘条件设定栏 -->
         <aside class="sandbox-controls">
           <section class="panel-card">
             <header class="card-header">
-              <strong>沙盘对象</strong>
+              <strong>① 初始状态（快照原值）</strong>
               <button type="button" class="btn-primary btn-xs" id="btnCloneFromLive">从监测复制选中飞机</button>
             </header>
+            <div class="form-inline-row sb-only-py" id="sbFlightPickerWrap" style="margin-bottom:6px;">
+              <select id="sbLiveTargetPick" aria-label="选择实时监测在空目标"></select>
+            </div>
             <div class="sandbox-source-summary" id="sandboxSourceSummary">
               已载入目标 B（大杨家坳西侧田 2-43）快照，独立推演不影响后台实时监测。
             </div>
-            <div class="form-group">
-              <label for="sandboxFieldFilter">或从 157 处候选田块选取测试地块</label>
+            <div class="sb-raw-kv-box sb-only-py" id="sbRawKvBox"></div>
+            <div class="form-group" id="sbFieldPickerGroup">
+              <label for="sandboxFieldFilter">从 157 处候选田块选取测试地块</label>
               <div class="form-inline-row">
                 <select id="sandboxFieldFilter" aria-label="候选田块类别筛选">
                   <option value="重点候选">重点候选（14 处）</option>
@@ -431,11 +445,11 @@
 
           <section class="panel-card">
             <header class="card-header">
-              <strong>A/B 对照参数与驱离手段选择</strong>
+              <strong>② 想研究什么条件（可选）</strong>
               <button type="button" class="btn-subtle btn-xs" id="btnResetSandboxParams">恢复基线值</button>
             </header>
 
-            <div class="form-group" style="margin-bottom:8px;">
+            <div class="form-group sb-only-local" id="sbLegacyMethodWrap" style="margin-bottom:8px;">
               <label for="sbMethodSelect">方案 B 拟采用的柔性驱离手段</label>
               <select id="sbMethodSelect" class="sb-method-select">
                 <option value="sms_voice" selected>一级 · 短信/电话预警劝离（飞手飞往退避点）</option>
@@ -452,30 +466,46 @@
               <span>推演风速</span>
               <input type="range" id="sbWindSpeed" min="0" max="18" step="0.1" value="6.8" />
               <span id="sbWindSpeedVal">6.8 m/s</span>
+              <span class="sb-delta-tag sb-only-py" id="sbWindSpeedTag">原值</span>
             </div>
             <div class="slider-row">
               <span>风吹向角</span>
               <input type="range" id="sbWindBearing" min="0" max="359" step="1" value="206" />
               <span id="sbWindBearingVal">206°</span>
+              <span class="sb-delta-tag sb-only-py" id="sbWindBearingTag">原值</span>
             </div>
             <div class="slider-row">
               <span>起始电量</span>
               <input type="range" id="sbBattery" min="0" max="100" step="1" value="21" />
               <span id="sbBatteryVal">21%</span>
+              <span class="sb-delta-tag sb-only-py" id="sbBatteryTag">原值</span>
             </div>
             <div class="slider-row">
               <span>挂载重量</span>
               <input type="range" id="sbPayload" min="0" max="50" step="0.1" value="18" />
               <span id="sbPayloadVal">18.0 kg</span>
+              <span class="sb-delta-tag sb-only-py" id="sbPayloadTag">原值</span>
             </div>
             <div class="slider-row">
               <span>响应时延</span>
               <input type="range" id="sbDelaySec" min="0" max="25" step="0.1" value="6" />
               <span id="sbDelaySecVal">6 秒</span>
+              <span class="sb-delta-tag sb-only-py" id="sbDelaySecTag">原值</span>
+            </div>
+            <div class="slider-row sb-only-py" id="sbTrainShiftRow">
+              <span>列车时刻</span>
+              <input type="range" id="sbTrainShift" min="-60" max="60" step="1" value="0" />
+              <span id="sbTrainShiftVal">0 s</span>
+              <span class="sb-delta-tag" id="sbTrainShiftTag">原值</span>
+            </div>
+
+            <div class="sb-run-actions sb-only-py">
+              <button type="button" class="btn-primary btn-block" id="btnRunSandboxFull">开始推演（20 次扰动 + 因素 + 方案比较）</button>
+              <div class="muted-hint" style="margin-top:5px;">未改动的滑块保留快照原始小数精度；后台一次跑完基准预测、影响因素归因与多方案对比。</div>
             </div>
           </section>
 
-          <section class="panel-card">
+          <section class="panel-card sb-only-local" id="sbLegacyResultCard">
             <header class="card-header">
               <strong>60 秒试算对照</strong>
               <button type="button" class="btn-subtle btn-xs" id="btnApplySandboxToLive">仅带回对照</button>
@@ -499,14 +529,15 @@
           </section>
         </aside>
 
-        <!-- 右侧沙盘二维轨迹对比画布与距离对比曲线 -->
+        <!-- 中间沙盘二维轨迹对比画布与距离对比曲线 -->
         <section class="sandbox-stage">
           <div class="panel-card sandbox-canvas-card">
             <header class="card-header">
               <strong id="sbStageTitle">二维轨迹反事实对照图（未来 60 秒）</strong>
               <div class="closeup-legend" id="trialLegend">
-                <span class="leg-item"><i class="leg-line leg-forecast"></i>方案 A：不干预继续原航线</span>
-                <span class="leg-item"><i class="leg-line leg-coop"></i>方案 B：模拟响应后</span>
+                <span class="leg-item"><i class="leg-line leg-forecast"></i>不干预基准</span>
+                <span class="leg-item sb-only-py" id="sbLegendBandItem"><i class="leg-band-box"></i>20 次推演范围</span>
+                <span class="leg-item"><i class="leg-line leg-coop"></i><span id="sbLegendCoopText">方案 B：模拟响应后</span></span>
               </div>
             </header>
             <div class="sb-canvas-wrap">
@@ -516,12 +547,22 @@
 
           <div class="panel-card sandbox-trend-card">
             <header class="card-header">
-              <strong>方案 A / 方案 B 未来 60 秒距轨距离对比曲线</strong>
+              <strong>未来 60 秒距轨距离对比曲线</strong>
               <span class="muted-hint" id="sbCapReadout">当前设定下可用空速上限 V_cap = 6.20 m/s</span>
             </header>
             <canvas id="sandboxTrendCanvas" width="880" height="175"></canvas>
           </div>
         </section>
+
+        <!-- 右侧四张结论卡片（Python 后端综合推演与候选田块画像专用） -->
+        <aside class="sandbox-cards-col sb-only-py" id="sbCardsColumn">
+          <div class="sb-seg-tabs sb-right-tabs" id="sbRightModeTabs" hidden>
+            <button type="button" class="sb-seg-btn is-on" id="sbRightTabProfile">田块长期画像</button>
+            <button type="button" class="sb-seg-btn" id="sbRightTabSim">当前条件 20 次推演</button>
+          </div>
+          <div class="sb-cards-stack" id="sbFlightCards"></div>
+          <div class="sb-cards-stack" id="sbFieldCards" hidden></div>
+        </aside>
       </div>
     </main>
 
@@ -650,14 +691,15 @@
   <script src="./vendor/leaflet.js"></script>
   <!-- 本机有离线瓦片时加载索引，克隆后可直接使用参考图。 -->
   <script src="./offline_map/catalog.js" onerror="window.RAILWAY_TDT_OFFLINE = null"></script>
-  <script src="./js/exercise_core.js?v=20261216d"></script>
-  <script src="./js/physics_engine.js?v=20261216d"></script>
-  <script src="./js/geo_data.js?v=20261216d"></script>
-  <script src="./js/candidate_fields_data.js?v=20261216d"></script>
-  <script src="./js/realtime_world.js?v=20261216d"></script>
-  <script src="./js/map_view.js?v=20261216d"></script>
-  <script src="./js/closeup_view.js?v=20261216d"></script>
-  <script src="./js/monitor_reader.js?v=20261216d"></script>
-  <script src="./js/app_controller.js?v=20261216d"></script>
+  <script src="./js/exercise_core.js?v=20261216e"></script>
+  <script src="./js/physics_engine.js?v=20261216e"></script>
+  <script src="./js/geo_data.js?v=20261216e"></script>
+  <script src="./js/candidate_fields_data.js?v=20261216e"></script>
+  <script src="./js/realtime_world.js?v=20261216e"></script>
+  <script src="./js/map_view.js?v=20261216e"></script>
+  <script src="./js/closeup_view.js?v=20261216e"></script>
+  <script src="./js/monitor_reader.js?v=20261216e"></script>
+  <script src="./js/sandbox_reader.js?v=20261216e"></script>
+  <script src="./js/app_controller.js?v=20261216e"></script>
 </body>
 </html>

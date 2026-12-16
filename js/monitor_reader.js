@@ -38,12 +38,12 @@ window.createMonitorReader = function createMonitorReader() {
     lock();
   }
 
-  // 保留原版布局，替换监测页操作入口，旧文件入口完全不调用此函数。
+  // 保留原版布局，替换监测页操作入口；第 5.2 阶段已解锁「推演沙盘」与「转入沙盘」，仅「作业计划」待第 5.3 阶段接入。
   function configure() {
     document.querySelector(".brand-section").title = "Python 后端 · 本地演练";
-    for (const node of all(".nav-tab:not([data-page=monitor]), #btnSendToSandbox")) {
+    for (const node of all(".nav-tab[data-page=plans]")) {
       node.disabled = true;
-      node.title = "该工作区请使用本地 index.html";
+      node.title = "作业计划页待第 5.3 阶段接入，临时查看请使用本地 index.html";
     }
     document.querySelector("#responseCard .action-btn-row").hidden = true;
     el("chkAutoEscalate").checked = false;
@@ -510,6 +510,7 @@ window.createMonitorReader = function createMonitorReader() {
   // 适配原页面的控制器接口，避免启动本地 JS 世界或向外部系统发送指令。
   return {
     getViewFrame:()=>view, renderResponse, syncControls, unavailable,
+    refreshNow:()=>exchange(),
     seekHistorySnapshot, exitReviewToLive,
     togglePaused:()=>view?.reviewMode ? exitReviewToLive() : control("pause",{enabled:!live.paused}),
     setSpeedMultiplier:multiplier=>control("speed",{multiplier}),

@@ -859,8 +859,8 @@ window.CloseupGraphics = (function () {
   // ===========================================================================
   // 瓦片可能在切换地块后才加载完，回调只允许重画同一画布的最新试算。
   const latestSandbox = new WeakMap();
-  function renderSandboxComparison(mapCanvas, trendCanvas, snapshot, simA, simB, wind) {
-    // (A) 二维平面轨迹对照画布
+  function renderSandboxComparison(mapCanvas, trendCanvas, snapshot, simA, simB, wind, extra = null) {
+    // (A) 二维平面轨迹对照画布（支持叠加 20 次扰动推演范围轨迹簇）
     const m = syncCanvasDpr(mapCanvas);
     const pts = [physics.llToXY(snapshot.startCoord)];
     for (const ll of simA.pathLL) pts.push(physics.llToXY(ll));
@@ -890,11 +890,11 @@ window.CloseupGraphics = (function () {
     };
 
     if (snapshot.showRoute) view.ppm = Math.min(6, m.w*0.8/(maxX-minX), m.h*0.79/(maxY-minY));
-    latestSandbox.set(mapCanvas, {trendCanvas,snapshot,simA,simB,wind});
+    latestSandbox.set(mapCanvas, {trendCanvas,snapshot,simA,simB,wind,extra});
     drawTerrainBaseplate(m.ctx, m.w, m.h, view, () => {
       const latest = latestSandbox.get(mapCanvas);
       if (!mapCanvas.offsetWidth || !latest) return;
-      renderSandboxComparison(mapCanvas, latest.trendCanvas, latest.snapshot, latest.simA, latest.simB, latest.wind);
+      renderSandboxComparison(mapCanvas, latest.trendCanvas, latest.snapshot, latest.simA, latest.simB, latest.wind, latest.extra);
     });
     drawRailwayOnCanvas(m.ctx, m.w, m.h, view);
     if (snapshot.fieldCoords) {
@@ -927,6 +927,14 @@ window.CloseupGraphics = (function () {
       });
       m.ctx.restore();
     } else {
+      // 若包含 20 次扰动推演轨迹簇，先以半透明琥珀色细线铺底作为不确定性范围带
+      if (Array.isArray(extra?.ensemblePaths)) {
+        for (const pLL of extra.ensemblePaths) {
+          if (Array.isArray(pLL) && pLL.length > 1) {
+            drawPathLL(m.ctx, pLL, m.w, m.h, view, "rgba(245, 200, 76, 0.20)", 1.6, []);
+          }
+        }
+      }
       drawPathLL(m.ctx, simA.pathLL, m.w, m.h, view, colA, 3.0, [7, 5]);
       drawPathLL(m.ctx, simB.pathLL, m.w, m.h, view, "#36d39e", 3.0, [5, 4]);
 
@@ -972,6 +980,9 @@ window.CloseupGraphics = (function () {
     let maxD = 180;
     for (const s of simA.secSamples) maxD = Math.max(maxD, s.dist);
     for (const s of simB.secSamples) maxD = Math.max(maxD, s.dist);
+    if (Array.isArray(extra?.envelope)) {
+      for (const e of extra.envelope) maxD = Math.max(maxD, e.maxDist || 0);
+    }
     maxD = Math.ceil((maxD * 1.12) / 50) * 50;
 
     const xOf = sec => pad.l + (sec / 60) * cw;
@@ -1009,6 +1020,26 @@ window.CloseupGraphics = (function () {
     t.ctx.textBaseline = "top";
     for (const sec of [0, 15, 30, 45, 60]) {
       t.ctx.fillText(sec === 0 ? "0s" : `+${sec}s`, xOf(sec), pad.t + ch + 5);
+    }
+
+    // 20 次扰动推演距轨不确定性范围色带（minDist ~ maxDist）
+    if (Array.isArray(extra?.envelope) && extra.envelope.length > 1) {
+      t.ctx.save();
+      t.ctx.fillStyle = "rgba(245, 200, 76, 0.17)";
+      t.ctx.beginPath();
+      extra.envelope.forEach((e, i) => {
+        const px = xOf(e.sec);
+        const py = yOf(e.maxDist);
+        if (i === 0) t.ctx.moveTo(px, py);
+        else t.ctx.lineTo(px, py);
+      });
+      for (let i = extra.envelope.length - 1; i >= 0; i--) {
+        const e = extra.envelope[i];
+        t.ctx.lineTo(xOf(e.sec), yOf(e.minDist));
+      }
+      t.ctx.closePath();
+      t.ctx.fill();
+      t.ctx.restore();
     }
 
     // 方案 A 曲线

@@ -21,10 +21,12 @@
   // 暴露只读调试句柄便于浏览器自动化核验
   window.__RAILWAY_WORLD__ = world;
 
-  // 当前激活主工作区：monitor | sandbox | plans
+  // 当前激活主工作区：monitor | sandbox | plans（后端模式已支持实时监测与推演沙盘双向联动）
   let activePage = "monitor";
   let mapSpawnArmed = false;
   let coordPickArmed = false;
+  let sandboxReader = null;
+  let activeTrial = null, displayedTrial = null, lastTrial = null;
 
   // 2. 初始化走廊全局 GIS 地图与左下联动 250 m 局部预测窗
   const corridorMap = window.createCorridorMap({
@@ -50,6 +52,11 @@
       navigator.clipboard?.writeText(`[${coord[0]}, ${coord[1]}]`).catch(() => {});
     },
     onJumpSandboxField(fieldCode) {
+      if (backendMode) {
+        switchPage("sandbox");
+        sandboxReader?.openWithField(fieldCode);
+        return;
+      }
       loadCandidateFieldIntoSandbox(fieldCode);
       switchPage("sandbox");
     },
@@ -88,9 +95,9 @@
     requestAnimationFrame(() => closeupView.render(world.getViewFrame()));
   });
 
-  // 3. 顶部主工作区导航切换
+  // 3. 顶部主工作区导航切换（Python 后端模式第 5.2 阶段已打通实时监测与推演沙盘，仅作业计划待 5.3 接入）
   function switchPage(pageKey) {
-    if (backendMode && pageKey !== "monitor") return;
+    if (backendMode && pageKey === "plans") return;
     activePage = pageKey;
     document.querySelectorAll(".nav-tab").forEach(btn => {
       btn.classList.toggle("is-active", btn.dataset.page === pageKey);
@@ -105,7 +112,11 @@
         renderMonitorWorkspace(world.getViewFrame());
       });
     } else if (pageKey === "sandbox") {
-      requestAnimationFrame(() => runSandboxSimulation());
+      if (backendMode) {
+        requestAnimationFrame(() => sandboxReader?.onEnterPage());
+      } else {
+        requestAnimationFrame(() => runSandboxSimulation());
+      }
     } else if (pageKey === "plans") {
       renderPlansWorkspace(world.getViewFrame());
     }
@@ -323,6 +334,12 @@
     world.notifyRailDuty();
   });
   document.getElementById("btnSendToSandbox").addEventListener("click", () => {
+    if (backendMode) {
+      const selId = world.getViewFrame()?.selectedTargetId || null;
+      switchPage("sandbox");
+      sandboxReader?.openWithLiveTarget(selId);
+      return;
+    }
     loadLiveSnapshotIntoSandbox();
     switchPage("sandbox");
   });
@@ -541,9 +558,9 @@
       btn.classList.toggle("is-active", btn.dataset.scenario === frame.scenarioKey);
     });
 
-    // (4) 全局走廊地图与左下 250 m 局部预测窗渲染
+    // (4) 全局走廊地图与左下 250 m 局部预测窗渲染（含沙盘回传虚线预测对照层）
     corridorMap.renderFrame(frame);
-    if (!backendMode) renderTrialOverlay(frame);
+    renderTrialOverlay(frame);
     closeupView.render(frame);
 
     // (5) 右侧在空目标优先级队列
@@ -836,12 +853,72 @@
     });
   }
 
+  // 沙盘预测回传对照浮层（Python 后端与本地 JS 模式共用同一套地图虚线与顶部摘要卡片）
+  const trialOverlay = document.getElementById("trialOverlay");
+  const showTrial = document.getElementById("showTrial");
+  function renderTrialOverlay(frame, focus = false) {
+    if (!frame) return;
+    const selected = frame.targets.find(t => t.id === frame.selectedTargetId);
+    const saved = selected?.sandboxNote;
+    const options = [saved, frame.fieldNote].filter(Boolean);
+    const note = options.find(n => n.token === activeTrial);
+    showTrial.hidden = !options.length || Boolean(note);
+    trialOverlay.hidden = !note;
+    if (displayedTrial === note?.token && !focus) return;
+    displayedTrial = note?.token;
+    corridorMap.showSandboxOverlay(note, focus);
+    if (!note) return;
+    const title = note.kind === "field" ? "田块 " + note.fieldCode : note.targetId + " 机";
+    document.getElementById("trialTitle").textContent = title + " · 沙盘快照 " + note.sourceClock;
+    document.getElementById("trialCaption").textContent = (+Number(note.windSpeed).toFixed(1)) + " m/s · 吹向 " +
+      (+Number(note.windBearing).toFixed(1)) + "° · " + (+Number(note.battery).toFixed(1)) + "% · " +
+      (+Number(note.payload).toFixed(2)) + " kg" + (note.label ? " · " + note.label : "");
+    const values = document.getElementById("trialValues");
+    const a = document.createElement("span"), b = document.createElement("span");
+    a.textContent = "不干预 " + note.a + " m";
+    b.textContent = (note.label || "方案 B") + " " + note.b + " m";
+    values.replaceChildren("最近距轨　", a, "　", b);
+  }
+  showTrial.onclick = () => {
+    const f = world.getViewFrame();
+    if (!f) return;
+    const selected = f.targets.find(t => t.id === f.selectedTargetId);
+    const choices = [selected?.sandboxNote, f.fieldNote].filter(Boolean);
+    activeTrial = (choices.find(n => n.token === lastTrial) || choices[0])?.token;
+    renderTrialOverlay(f, true);
+  };
+  document.getElementById("hideTrial").onclick = () => {
+    lastTrial = activeTrial;
+    activeTrial = null;
+    renderTrialOverlay(world.getViewFrame());
+  };
+
   // =========================================================================
-  // Python 模式在此结束初始化，避开后续沙盘、计划和本地动画时钟的启动代码。
+  // Python 模式在此挂载沙盘综合分析适配器与实时监测轮询，避开后续本地 JS 动画时钟。
   if (backendMode) {
+    sandboxReader = window.createSandboxReader({
+      getLiveFrame: () => world.getViewFrame(),
+      async onHandoffSuccess(data) {
+        activeTrial = data.note?.token ?? null;
+        lastTrial = activeTrial;
+        setDrawerExpanded(false);
+        setMapSpawnArmed(false);
+        switchPage("monitor");
+        await world.refreshNow?.();
+        if (data.targetId) world.selectTarget(data.targetId);
+        requestAnimationFrame(() => {
+          const f = world.getViewFrame();
+          if (!f) return;
+          renderTrialOverlay(f, true);
+          const t = data.targetId && f.targets.find(x => x.id === data.targetId);
+          if (t && !data.note) corridorMap.focusFlight(t);
+        });
+      }
+    });
     world.start(frame => {
       renderTopbar(frame);
       renderMonitorWorkspace(frame);
+      if (activePage === "sandbox") sandboxReader?.refreshTargets();
     });
     return;
   }
@@ -967,47 +1044,8 @@
 
   document.getElementById("btnCloneFromLive").addEventListener("click", loadLiveSnapshotIntoSandbox);
   document.getElementById("btnResetSandboxParams").addEventListener("click", syncSandboxSlidersToBaseline);
-  // 按田块或原架次显示已冻结的 A/B 结果，不改变实时模拟的运行参数。
-  let activeTrial = null, displayedTrial = null, lastTrial = null;
   const routeToggle = document.getElementById("showWorkRoute");
   routeToggle.addEventListener("change",runSandboxSimulation);
-  const trialOverlay = document.getElementById("trialOverlay");
-  const showTrial = document.getElementById("showTrial");
-  function renderTrialOverlay(frame, focus = false) {
-    const selected = frame.targets.find(t=>t.id===frame.selectedTargetId);
-    const saved = selected?.sandboxNote;
-    const options = [saved,frame.fieldNote].filter(Boolean);
-    const note = options.find(n=>n.token===activeTrial);
-    showTrial.hidden = !options.length || Boolean(note);
-    trialOverlay.hidden = !note;
-    if (displayedTrial===note?.token && !focus) return;
-    displayedTrial = note?.token;
-    corridorMap.showSandboxOverlay(note,focus);
-    if (!note) return;
-    const title = note.kind==="field" ? "田块 " + note.fieldCode : note.targetId+" 机";
-    document.getElementById("trialTitle").textContent = title + " · 沙盘快照 " + note.sourceClock;
-    // 试算记录保存原始精度，这里只做显示格式化。
-    document.getElementById("trialCaption").textContent = (+note.windSpeed.toFixed(1)) + " m/s · 吹向 " +
-      (+note.windBearing.toFixed(1)) + "° · " + (+note.battery.toFixed(1)) + "% · " + (+note.payload.toFixed(2)) +
-      " kg · 时延 " + note.delaySec + " s";
-    const values = document.getElementById("trialValues");
-    const a = document.createElement("span"), b = document.createElement("span");
-    a.textContent = "方案 A " + note.a + " m";
-    b.textContent = "方案 B " + note.b + " m";
-    values.replaceChildren("最近距轨　", a, "　", b);
-  }
-  showTrial.onclick = () => {
-    const f = world.getViewFrame();
-    const selected = f.targets.find(t=>t.id===f.selectedTargetId);
-    const choices = [selected?.sandboxNote, f.fieldNote].filter(Boolean);
-    activeTrial = (choices.find(n=>n.token===lastTrial) || choices[0])?.token;
-    renderTrialOverlay(f,true);
-  };
-  document.getElementById("hideTrial").onclick = () => {
-    lastTrial = activeTrial;
-    activeTrial = null;
-    renderTrialOverlay(world.getViewFrame());
-  };
   // 切换地块时重新计算，回传只认最后一次可见试算。
   let trialSerial = 0;
   const handoff = document.getElementById("btnApplySandboxToLive");
