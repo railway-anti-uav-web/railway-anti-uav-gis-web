@@ -1,43 +1,60 @@
-// 第 5.2 阶段「推演沙盘」Python 后端适配器：
-// 串联“现场飞机快照 / 157 处候选田块 → 可选改条件（未改字段保留原始浮点精度，修复 P01）
-// → 一次跑完 20 次扰动基准、单因素归因与多方案效果对比 → 右侧四张结论卡片 → 送回实时监测对照或执行”。
+// 第 5.2 阶段「推演沙盘」Python 后端适配器（含 NDJSON 实时流式计算过程可视化与 20 次逐条样本明细）：
+// 1. 保留快照原始浮点精度（未改动滑块不覆盖原值，修复 P01），滑块不再显示冗余“已改”胶囊；
+// 2. 拖动滑块时 20ms 快速预览双线，松开滑块或点击「开始推演」立即启动流式实算，绝不锁死推演按钮；
+// 3. 实时流式展示“20 次扰动积分 → 5 项单因素归因 → 9 项驱离方案评估”每一步过程，地图逐条画出轨迹，支持点击任意一次样本高亮核验。
 window.createSandboxReader = function createSandboxReader(hooks = {}) {
   const el = id => document.getElementById(id);
   const candidateFields = window.CANDIDATE_FIELDS || [];
   const physics = window.PhysicsEngine;
 
   let entryMode = "flight";       // "flight" | "field"
-  let rightFieldView = "profile"; // 候选田块模式下右栏子视图："profile"（长期画像） | "sim"（当前条件20次推演）
+  let rightFieldView = "profile"; // 候选田块模式下右栏子视图："profile" | "sim"
   let baseline = null;            // 服务端返回的完整精度快照元数据
-  let analysis = null;            // 最近一次 /sandbox/analyze 完整返回
-  let fieldProfile = null;        // 最近一次 /sandbox/field-profile/{code} 返回
-  let selectedMethod = null;      // 当前在地图与曲线上对照的方案 key
-  let busy = false;
+  let analysis = null;            // 最近一次完整或快速推演结果
+  let fieldProfile = null;        // 最近一次候选田块网格画像
+  let selectedMethod = null;      // 当前选中的处置方案 key
+  let highlightRunIdx = null;     // 用户在 20 次明细表点击高亮的单次样本序号 (0..19)
+  let liveStreamPaths = [];       // 流式计算期间已算完的扰动轨迹列表
+  let liveStreamRuns = [];        // 流式计算期间已算完的样本行
+
   let quickTimer = null;
-  let reqSeq = 0;
+  let autoFullTimer = null;
+  let quickSeq = 0;
+  let streamSeq = 0;
+  let streamController = null;
 
   // 记录用户主动拖动过的滑块键名；未拖动过的键绝不传给后端 overrides，保留原始小数精度（P01）
   const touched = new Set();
 
   const SLIDER_META = [
-    { id: "sbWindSpeed", valId: "sbWindSpeedVal", tagId: "sbWindSpeedTag", key: "windSpeed", unit: "m/s", digits: 1 },
-    { id: "sbWindBearing", valId: "sbWindBearingVal", tagId: "sbWindBearingTag", key: "windBearing", unit: "°", digits: 0 },
-    { id: "sbBattery", valId: "sbBatteryVal", tagId: "sbBatteryTag", key: "battery", unit: "%", digits: 1 },
-    { id: "sbPayload", valId: "sbPayloadVal", tagId: "sbPayloadTag", key: "payload", unit: "kg", digits: 1 },
-    { id: "sbDelaySec", valId: "sbDelaySecVal", tagId: "sbDelaySecTag", key: "pilotDelaySec", unit: "s", digits: 1 },
-    { id: "sbTrainShift", valId: "sbTrainShiftVal", tagId: "sbTrainShiftTag", key: "trainShiftSec", unit: "s", digits: 0 }
+    { id: "sbWindSpeed", valId: "sbWindSpeedVal", key: "windSpeed", unit: "m/s", digits: 1 },
+    { id: "sbWindBearing", valId: "sbWindBearingVal", key: "windBearing", unit: "°", digits: 0 },
+    { id: "sbBattery", valId: "sbBatteryVal", key: "battery", unit: "%", digits: 1 },
+    { id: "sbPayload", valId: "sbPayloadVal", key: "payload", unit: "kg", digits: 1 },
+    { id: "sbDelaySec", valId: "sbDelaySecVal", key: "pilotDelaySec", unit: "s", digits: 1 },
+    { id: "sbTrainShift", valId: "sbTrainShiftVal", key: "trainShiftSec", unit: "s", digits: 0 }
   ];
 
   function riskTone(levelKey) {
     return `tone-${levelKey || "normal"}`;
   }
 
-  function setStatus(text, isBusy = false) {
-    busy = isBusy;
+  function setStatus(text) {
     const tag = el("sbStatusTag");
     if (tag) tag.textContent = text || "按方案参数估算";
     const runBtn = el("btnRunSandboxFull");
-    if (runBtn) runBtn.disabled = isBusy || !baseline;
+    if (runBtn) runBtn.disabled = !baseline;
+  }
+
+  function setProgress(visible, stageText = "", pct = 0, subText = "") {
+    const box = el("sbProgressBox");
+    if (!box) return;
+    box.hidden = !visible;
+    if (!visible) return;
+    el("sbProgressStage").textContent = stageText;
+    el("sbProgressPct").textContent = `${pct}%`;
+    el("sbProgressFill").style.width = `${pct}%`;
+    el("sbProgressSub").textContent = subText;
   }
 
   // 组装仅含用户已改动字段的 overrides 对象
@@ -51,7 +68,7 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
     return out;
   }
 
-  // 刷新左栏只读初始快照参数与滑块状态标签（未改标“原值”，已改标黄“已改 +X”）
+  // 刷新左栏只读初始快照参数与滑块读数
   function renderLeftPanel() {
     if (!baseline) return;
     const isField = baseline.kind === "field";
@@ -65,7 +82,6 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
       ? `对象 <b>${baseline.fieldCode} · ${baseline.fieldName}</b> · 中心距轨 <b>${baseline.centerTrackDist ?? baseline.currentDist} m</b> · 每次推演 20 次`
       : `对象 <b>${baseline.title}</b> · 快照 <b>${baseline.sourceClock}</b> · 预测 60 秒 · 每次推演 20 次`;
 
-    // 只读快照原值展示（精确到小数点后两位，直观印证 P01 原始精度未丢失）
     const idText = baseline.registered
       ? "已报备 · 可联系飞手"
       : (baseline.contactable ? "未报备 · 已人工联系" : "未报备 · 身份待核验");
@@ -86,7 +102,6 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
     for (const m of SLIDER_META) {
       const input = el(m.id);
       const valNode = el(m.valId);
-      const tagNode = el(m.tagId);
       if (!input) continue;
       const baseVal = Number(baseline[m.key] ?? 0);
       const curVal = touched.has(m.key) ? Number(input.value) : baseVal;
@@ -98,21 +113,10 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
           valNode.textContent = `${curVal.toFixed(m.digits)} ${m.unit}`.replace(" °", "°").replace(" %", "%");
         }
       }
-      if (tagNode) {
-        if (touched.has(m.key)) {
-          const diff = curVal - baseVal;
-          const sign = diff >= 0 ? "+" : "";
-          tagNode.textContent = `已改 ${sign}${diff.toFixed(m.digits)}${m.unit}`;
-          tagNode.className = "sb-delta-tag is-changed";
-        } else {
-          tagNode.textContent = "原值";
-          tagNode.className = "sb-delta-tag";
-        }
-      }
     }
   }
 
-  // 绘制中间二维轨迹对照画布 + 60 秒距轨曲线（含 20 次扰动范围黄色色带）
+  // 绘制中间二维轨迹对照画布 + 60 秒距轨曲线（支持流式逐条叠加 20 条扰动线及单条样本高亮）
   function renderCenterStage() {
     if (!baseline || !analysis) return;
     const eff = analysis.effectiveParams || baseline;
@@ -131,9 +135,18 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
       ? `${baseline.fieldCode} · ${baseline.fieldName} 田界与计划往返航线`
       : `${baseline.title} · 不干预基准 vs ${bLabel}`;
     el("sbLegendCoopText").textContent = `选中方案：${bLabel}`;
-    el("sbLegendBandItem").hidden = Boolean(analysis.quickOnly);
+
+    const pathsToDraw = !analysis.quickOnly && analysis.ensemblePaths
+      ? analysis.ensemblePaths
+      : (liveStreamPaths.length ? liveStreamPaths : null);
+    el("sbLegendBandItem").hidden = !pathsToDraw;
+
+    const runsPool = analysis.sampleRuns || liveStreamRuns;
+    const hlRun = highlightRunIdx !== null ? runsPool.find(r => r.index === highlightRunIdx) : null;
+
     el("sbCapReadout").textContent =
-      `可用空速上限 V_cap = ${Number(simA.cap).toFixed(2)} m/s · 风场 ${Number(eff.windSpeed).toFixed(1)} m/s（${physics.formatBearingText(eff.windBearing)}）`;
+      `可用空速上限 V_cap = ${Number(simA.cap).toFixed(2)} m/s · 风场 ${Number(eff.windSpeed).toFixed(1)} m/s（${physics.formatBearingText(eff.windBearing)}）`
+      + (hlRun ? ` · 当前高亮第 #${hlRun.index + 1} 次样本` : "");
 
     const snapForCanvas = {
       ...baseline,
@@ -147,24 +160,78 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
       simA,
       simB,
       { speed: eff.windSpeed, bearing: eff.windBearing },
-      analysis.quickOnly ? null : { envelope: analysis.envelope, ensemblePaths: analysis.ensemblePaths }
+      {
+        envelope: analysis.quickOnly ? null : analysis.envelope,
+        ensemblePaths: pathsToDraw,
+        highlightPath: hlRun?.pathLL || null,
+        highlightDists: hlRun?.dists || null
+      }
     );
   }
 
-  // 渲染右侧四张结论卡片（现场飞机或“当前条件 20 次推演”子视图）
+  // 构建 20 次逐条实算样本表格 HTML（流式计算中与计算完成后共用）
+  function buildSampleRunsTableHtml(runs) {
+    if (!runs || !runs.length) return "";
+    const rows = runs.map(r => {
+      const isHl = highlightRunIdx === r.index;
+      const tag = r.trainConflict
+        ? `<span class="tone-high">交叠 ${r.trainConflict}</span>`
+        : r.ttc30 !== null
+          ? `<span class="tone-high">${r.ttc30.toFixed(1)}s 入30m</span>`
+          : r.ttc100 !== null
+            ? `<span class="tone-warn">${r.ttc100 === 0 ? "已在带内" : r.ttc100.toFixed(1) + "s 入100m"}</span>`
+            : `<span class="tone-normal">未入100m带</span>`;
+      const dxSign = r.dx >= 0 ? "+" : "";
+      const dySign = r.dy >= 0 ? "+" : "";
+      return `
+        <tr class="sb-run-tr ${isHl ? "is-hl" : ""}" data-sb-run="${r.index}" title="点击在地图与距轨曲线上单独高亮第 #${r.index + 1} 次推演轨迹">
+          <td>#${r.index + 1}${r.isBaseline ? "(基准)" : ""}</td>
+          <td>${r.windSpeed.toFixed(1)}m/s · ${r.windBearing.toFixed(0)}°</td>
+          <td>${dxSign}${r.dx}m, ${dySign}${r.dy}m</td>
+          <td><b>${r.minDist} m</b></td>
+          <td>${tag}</td>
+        </tr>
+      `;
+    }).join("");
+    return `
+      <div class="sb-runs-scroll">
+        <table class="sb-runs-table">
+          <thead><tr><th>次序</th><th>扰动风况</th><th>定位偏差</th><th>最近距轨</th><th>判定结果</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  // 流式计算进行中时，实时刷新右侧“正在逐条实算的 20 次样本表”
+  function renderLiveStreamingPanel() {
+    if (baseline?.kind === "field" && rightFieldView === "profile") return;
+    if (analysis && !analysis.quickOnly && analysis.cards) return;
+    el("sbFieldCards").hidden = true;
+    el("sbFlightCards").hidden = false;
+    el("sbFlightCards").innerHTML = `
+      <section class="panel-card sb-ans-card">
+        <header class="sb-ans-head">
+          <span>20 次扰动推演实时计算明细（已算 ${liveStreamRuns.length}/20 条）</span>
+          <span class="muted-hint">0.1s 步长物理积分</span>
+        </header>
+        ${buildSampleRunsTableHtml(liveStreamRuns) || "<div class='muted-hint'>正在初始化第 1 条基准轨迹……</div>"}
+      </section>
+    `;
+  }
+
+  // 渲染右侧四张结论卡片（含可展开、可点选高亮的 20 次逐条实算明细表）
   function renderFlightFourCards() {
     const cards = analysis?.cards;
     if (!cards) {
-      el("sbFlightCards").innerHTML = `<div class="panel-card"><div class="muted-hint">点击左侧「开始推演」生成 20 次扰动风险评估、影响因素排序与方案效果对比。</div></div>`;
+      renderLiveStreamingPanel();
       return;
     }
     const { riskCard, whyCard, whenCard, actionCard } = cards;
-
-    // 卡片 1：风险多高
+    const sampleRuns = analysis.sampleRuns || [];
     const v1ReasonsHtml = (riskCard.v1Reasons || []).map(r => `<li>${r}</li>`).join("");
     const v2ReasonsHtml = (riskCard.v2Reasons || []).map(r => `<li>${r}</li>`).join("");
 
-    // 卡片 2：为什么会产生风险
     const factorsHtml = (whyCard.factors || []).slice(0, 5).map(f => `
       <div class="sb-fbar-row" title="${f.text}">
         <span class="sb-fbar-label">${f.label}</span>
@@ -173,7 +240,6 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
       </div>
     `).join("");
 
-    // 卡片 3：预计什么时候发生
     let whenMain = "20 次扰动推演在未来 60 秒内均未进入 100 m 近轨带";
     let barLeft = 0, barWidth = 0, medLeft = -1;
     if (whenCard.ttc100Earliest !== null && whenCard.ttc100Earliest !== undefined) {
@@ -193,7 +259,6 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
         ? "零扰动基准线：起点已在 100 m 带内"
         : `零扰动基准线：预计 ${Number(whenCard.baselineTtc100).toFixed(1)} 秒后进入 100 m 带`;
 
-    // 卡片 4：怎么处置（前 4 项主力方案直接列出，其余方案与不可用原因收起）
     const feasibleRows = actionCard.methods.filter(m => m.feasible);
     const blockedRows = actionCard.methods.filter(m => !m.feasible);
     const topRows = feasibleRows.slice(0, 4);
@@ -224,6 +289,10 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
       ? `<button type="button" class="btn-primary btn-compact" id="btnSbExecLive">送回实时监测执行此方案</button>`
       : `<button type="button" class="btn-primary btn-compact" id="btnSbSpawnFromSim">以此条件试飞（加入实时监测）</button>`;
 
+    const runMetaNote = analysis.totalPhysicsRuns
+      ? `本轮实际完成 ${analysis.totalPhysicsRuns} 条 60s×0.1s 物理轨迹积分（耗时 ${(analysis.elapsedMs / 1000).toFixed(1)}s）`
+      : "";
+
     el("sbFlightCards").innerHTML = `
       <section class="panel-card sb-ans-card">
         <header class="sb-ans-head">
@@ -234,6 +303,11 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
           <span class="risk-pill ${riskTone(riskCard.levelKey)} sb-big-pill">${riskCard.levelText}</span>
           <span class="sb-count-line">${riskCard.summaryLine}</span>
         </div>
+        ${runMetaNote ? `<div class="sb-card-note" style="margin-top:2px;">${runMetaNote}</div>` : ""}
+        <details class="more-data" ${highlightRunIdx !== null ? "open" : ""}>
+          <summary>查看 20 次扰动逐条实算明细（点任意行在地图高亮）</summary>
+          ${buildSampleRunsTableHtml(sampleRuns)}
+        </details>
         <details class="more-data">
           <summary>判断依据与两版模型对照</summary>
           <div class="muted-hint" style="margin-top:4px;">当前定级（与实时监测一致的第一版规则）：<b>${riskCard.levelText}</b></div>
@@ -394,11 +468,10 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
     renderRightPanel();
   }
 
-  // 请求后端执行快速双线预览（拖动滑块时 22ms 响应）或完整 20 次推演（四张结论卡）
-  async function runAnalyze(quickOnly = false, extraOverrides = {}) {
+  // 拖动滑块期间使用独立序号快速预览双线（20ms），绝不打断或锁死完整推演按钮
+  async function runQuickPreview(extraOverrides = {}) {
     if (!baseline) return;
-    const mySeq = ++reqSeq;
-    setStatus(quickOnly ? "实时预览轨迹中…" : "正在运行 20 次扰动与方案评估…", !quickOnly);
+    const myQuick = ++quickSeq;
     try {
       const res = await fetch("/api/v1/sandbox/analyze", {
         method: "POST",
@@ -408,29 +481,121 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
           overrides: buildOverrides(extraOverrides),
           selectedMethod,
           samples: 20,
-          quickOnly
+          quickOnly: true
         })
       });
       const data = await res.json();
-      if (mySeq !== reqSeq) return;
-      if (!res.ok) throw new Error(data.detail || "推演计算失败");
-      if (quickOnly) {
-        // 快速预览在 20ms 内先绘出中间地图与 60s 曲线；若有上一轮四卡片则保留至点击「开始推演」重算
-        analysis = analysis && !analysis.quickOnly
-          ? { ...analysis, quickOnly: true, effectiveParams: data.effectiveParams, simA: data.simA, simB: data.simB, methodCurves: data.methodCurves }
-          : data;
-        if (!selectedMethod) selectedMethod = data.selectedMethod;
-        setStatus(analysis.cards ? "参数已改 · 点「开始推演」更新20次统计" : "已绘基准轨迹 · 正在计算20次统计…", !analysis.cards);
-        renderCenterStage();
-        if (!analysis.cards) el("sbFlightCards").innerHTML = `<div class="panel-card"><div class="muted-hint">基准轨迹已就绪，正在后台完成 20 次扰动推演、五因素敏感性归因与多方案效果评估……</div></div>`;
-      } else {
-        analysis = data;
-        selectedMethod = data.selectedMethod;
-        setStatus("按方案参数估算 · 已完成 20 次推演", false);
-        renderAll();
+      if (myQuick !== quickSeq || !res.ok) return;
+      analysis = analysis && analysis.cards
+        ? { ...analysis, quickOnly: true, effectiveParams: data.effectiveParams, simA: data.simA, simB: data.simB, methodCurves: data.methodCurves }
+        : data;
+      if (!selectedMethod) selectedMethod = data.selectedMethod;
+      renderCenterStage();
+    } catch (_err) {
+      // 快速预览静默降级，由完整流式推演兜底
+    }
+  }
+
+  // 启动后端 NDJSON 流式 20 次完整推演，实时刷新进度条、地图扰动线簇与逐条实算明细表
+  async function runFullStream(extraOverrides = {}) {
+    if (!baseline) return;
+    streamController?.abort();
+    const controller = new AbortController();
+    streamController = controller;
+    const myStream = ++streamSeq;
+
+    highlightRunIdx = null;
+    liveStreamPaths = [];
+    liveStreamRuns = [];
+    if (analysis) analysis = { ...analysis, quickOnly: true, cards: null };
+
+    setStatus("正在流式实算 20 次扰动与方案评估…");
+    setProgress(true, "正在初始化物理推演引擎…", 2, "准备 20 组阵风/风向/定位误差随机样本");
+    renderRightPanel();
+
+    try {
+      const res = await fetch("/api/v1/sandbox/analyze-stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          snapshotToken: baseline.snapshotToken,
+          overrides: buildOverrides(extraOverrides),
+          selectedMethod,
+          samples: 20,
+          quickOnly: false
+        })
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.detail || "推演流启动失败");
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buffer = "";
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (myStream !== streamSeq) return;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
+
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const ev = JSON.parse(line);
+          if (myStream !== streamSeq) return;
+
+          if (ev.type === "init") {
+            analysis = {
+              quickOnly: true,
+              effectiveParams: ev.effectiveParams,
+              simA: ev.simA,
+              simB: ev.methodCurves[selectedMethod] || Object.values(ev.methodCurves)[0] || ev.simA,
+              methodCurves: ev.methodCurves
+            };
+            renderCenterStage();
+          } else if (ev.type === "sample") {
+            liveStreamRuns.push(ev.run);
+            liveStreamPaths.push(ev.run.pathLL);
+            const r = ev.run;
+            setProgress(
+              true,
+              `阶段 1/3 · 正在实算基准扰动轨迹 ${ev.done}/${ev.total}`,
+              ev.progressPct,
+              `#${r.index + 1} 风况 ${r.windSpeed.toFixed(1)}m/s·${r.windBearing.toFixed(0)}° · 定位(${r.dx}m,${r.dy}m) → 最近距轨 ${r.minDist} m`
+            );
+            renderCenterStage();
+            renderLiveStreamingPanel();
+          } else if (ev.type === "factor") {
+            setProgress(
+              true,
+              `阶段 2/3 · 单因素敏感性对比 ${ev.done}/${ev.total}（${ev.label} × 40 次）`,
+              ev.progressPct,
+              ev.text
+            );
+          } else if (ev.type === "method") {
+            setProgress(
+              true,
+              `阶段 3/3 · 驱离方案 20 次评估 ${ev.done}/${ev.total}（${ev.label}）`,
+              ev.progressPct,
+              `方案「${ev.label}」20 次扰动试算结果：化解 ${ev.resolveText}`
+            );
+          } else if (ev.type === "done") {
+            analysis = ev.result;
+            selectedMethod = ev.result.selectedMethod;
+            setProgress(false);
+            setStatus(`实算完成：共 ${ev.result.totalPhysicsRuns} 轮轨迹积分（${(ev.result.elapsedMs / 1000).toFixed(1)}s）`);
+            renderAll();
+          }
+        }
       }
     } catch (err) {
-      if (mySeq === reqSeq) setStatus(err.message || "推演请求失败", false);
+      if (controller.signal.aborted || myStream !== streamSeq) return;
+      setProgress(false);
+      setStatus(err.message || "推演请求中断，请点击「开始推演」重试");
     }
   }
 
@@ -440,7 +605,7 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
     const liveFrame = hooks.getLiveFrame?.();
     const pickId = targetId || liveFrame?.selectedTargetId || liveFrame?.targets?.[0]?.id || "B";
     syncLiveTargetDropdown(pickId);
-    setStatus("正在复制原始精度快照…", true);
+    setStatus("正在复制原始精度快照…");
     try {
       const res = await fetch("/api/v1/sandbox/capture/flight", {
         method: "POST",
@@ -452,16 +617,17 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
       baseline = snap;
       touched.clear();
       selectedMethod = null;
+      highlightRunIdx = null;
       analysis = null;
       renderLeftPanel();
-      await runAnalyze(true);
-      await runAnalyze(false);
+      await runFullStream();
     } catch (err) {
-      setStatus(err.message || "当前无可复制的在飞目标", false);
+      setProgress(false);
+      setStatus(err.message || "当前无可复制的在飞目标");
     }
   }
 
-  // 载入 157 处候选田块之一并同时拉取多条件画像 + 20 次基准推演
+  // 载入 157 处候选田块之一并同时拉取多条件画像 + 流式 20 次推演
   async function captureCandidateField(fieldCode) {
     if (!fieldCode) return;
     entryMode = "field";
@@ -471,7 +637,7 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
       populateFieldSelect();
     }
     el("sandboxFieldSelect").value = fieldCode;
-    setStatus(`正在载入候选田块 ${fieldCode}…`, true);
+    setStatus(`正在载入候选田块 ${fieldCode}…`);
     try {
       const res = await fetch("/api/v1/sandbox/capture/field", {
         method: "POST",
@@ -483,10 +649,10 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
       baseline = snap;
       touched.clear();
       selectedMethod = null;
+      highlightRunIdx = null;
       analysis = null;
-      renderAll();
-      await runAnalyze(true);
-      // 并发请求当前风况 20 次推演与该田块的网格长期画像
+      renderLeftPanel();
+      renderRightPanel();
       const profPromise = fetch(`/api/v1/sandbox/field-profile/${encodeURIComponent(fieldCode)}`)
         .then(r => (r.ok ? r.json() : null))
         .then(pf => {
@@ -495,9 +661,10 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
             renderRightPanel();
           }
         });
-      await Promise.all([runAnalyze(false), profPromise]);
+      await Promise.all([runFullStream(), profPromise]);
     } catch (err) {
-      setStatus(err.message || "载入候选田块失败", false);
+      setProgress(false);
+      setStatus(err.message || "载入候选田块失败");
     }
   }
 
@@ -607,29 +774,53 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
     for (const m of SLIDER_META) {
       const input = el(m.id);
       if (!input) continue;
+      // 拖动中：中止旧流式请求，20ms 实时刷新双线轨迹
       input.addEventListener("input", () => {
         touched.add(m.key);
+        streamController?.abort();
+        setProgress(false);
+        setStatus("调节参数中 · 松开自动重跑 20 次推演");
         renderLeftPanel();
         clearTimeout(quickTimer);
-        quickTimer = setTimeout(() => runAnalyze(true), 110);
+        clearTimeout(autoFullTimer);
+        quickTimer = setTimeout(() => runQuickPreview(), 80);
+      });
+      // 松开滑块：350ms 防抖后自动启动新一轮可见的流式 20 次完整推演
+      input.addEventListener("change", () => {
+        clearTimeout(autoFullTimer);
+        autoFullTimer = setTimeout(() => {
+          if (baseline?.kind === "field") rightFieldView = "sim";
+          runFullStream();
+        }, 300);
       });
     }
 
     el("btnRunSandboxFull").addEventListener("click", () => {
       clearTimeout(quickTimer);
+      clearTimeout(autoFullTimer);
       if (baseline?.kind === "field") rightFieldView = "sim";
-      runAnalyze(false);
+      runFullStream();
     });
 
     el("btnResetSandboxParams").addEventListener("click", () => {
       clearTimeout(quickTimer);
+      clearTimeout(autoFullTimer);
       touched.clear();
+      highlightRunIdx = null;
       renderLeftPanel();
-      runAnalyze(false);
+      runFullStream();
     });
 
-    // 右栏卡片内点击方案行切换绿线预览 + 送回实时监测委托
+    // 右栏卡片点击委托：切换绿色处置曲线 / 点击单条 20 次样本高亮 / 送回实时监测
     el("sbCardsColumn").addEventListener("click", e => {
+      const runTr = e.target.closest("[data-sb-run]");
+      if (runTr) {
+        const idx = Number(runTr.getAttribute("data-sb-run"));
+        highlightRunIdx = highlightRunIdx === idx ? null : idx;
+        renderCenterStage();
+        renderRightPanel();
+        return;
+      }
       const pickRow = e.target.closest("[data-sb-pick]");
       if (pickRow && analysis?.methodCurves) {
         const key = pickRow.getAttribute("data-sb-pick");
@@ -661,7 +852,7 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
         touched.add("battery");
         rightFieldView = "sim";
         renderLeftPanel();
-        runAnalyze(false, { startIndex: rep.startIndex });
+        runFullStream({ startIndex: rep.startIndex });
       } else if (e.target.closest("#btnSbSpawnRep")) {
         const rep = fieldProfile?.representative;
         const ov = rep

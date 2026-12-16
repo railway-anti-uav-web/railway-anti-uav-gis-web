@@ -1901,17 +1901,32 @@ body.python-monitor #pageSandbox[hidden] { display:none !important; }
 .sb-obj-line b { color:#ffffff; font-weight:600; }
 .sb-status-tag { padding:2px 8px; border-radius:4px; font-size:11.5px; background:rgba(42,95,138,0.28); border:1px solid rgba(90,168,224,0.35); color:#9adfff; white-space:nowrap; }
 
-body.python-monitor .sandbox-layout { grid-template-columns:312px minmax(0,1fr) 364px; flex:1 1 0; min-height:0; height:auto; }
+body.python-monitor .sandbox-layout { grid-template-columns:304px minmax(0,1fr) 374px; flex:1 1 0; min-height:0; height:auto; }
 .sb-raw-kv-box { display:flex; flex-direction:column; gap:2px; margin-bottom:6px; font-size:11.5px; }
 .sb-kv { display:flex; justify-content:space-between; gap:8px; padding:3px 0; border-bottom:1px dashed rgba(96,142,186,0.18); color:var(--text-muted); }
 .sb-kv b { color:#e9f5ff; font-weight:500; text-align:right; font-variant-numeric:tabular-nums; }
-body.python-monitor #pageSandbox .slider-row { grid-template-columns:56px minmax(0,1fr) 54px auto; gap:6px; }
-.sb-delta-tag { font-size:10.5px; padding:1px 5px; border-radius:4px; border:1px solid rgba(110,152,190,0.25); color:var(--text-muted); white-space:nowrap; }
-.sb-delta-tag.is-changed { border-color:rgba(245,200,76,0.65); color:#ffd96a; background:rgba(245,200,76,0.12); }
+body.python-monitor #pageSandbox .slider-row { grid-template-columns:58px minmax(0,1fr) 62px; gap:8px; }
 .sb-run-actions { margin-top:10px; }
 .leg-band-box { display:inline-block; width:14px; height:8px; margin-right:5px; border-radius:2px; background:rgba(245,200,76,0.45); border:1px solid rgba(245,200,76,0.75); vertical-align:middle; }
 
+/* 显式保证所有带 [hidden] 属性的沙盘容器彻底隐藏，不被 flex/grid 覆盖 */
+#pageSandbox [hidden] { display:none !important; }
+
 .sandbox-cards-col { display:flex; flex-direction:column; gap:8px; overflow-y:auto; min-height:0; padding-right:2px; }
+.sb-progress-card { padding:9px 11px; border-radius:8px; background:rgba(18,46,74,0.72); border:1px solid rgba(68,186,255,0.45); flex-shrink:0; }
+.sb-progress-top { display:flex; justify-content:space-between; align-items:center; font-size:12px; color:#dff4ff; margin-bottom:5px; }
+.sb-progress-track { height:7px; border-radius:4px; background:rgba(15,30,48,0.85); overflow:hidden; }
+.sb-progress-track i { display:block; height:100%; border-radius:4px; background:linear-gradient(90deg,#3cc8ff,#36d39e); transition:width 0.12s ease-out; }
+.sb-progress-sub { margin-top:5px; font-size:11px; color:#9ec7e6; font-variant-numeric:tabular-nums; }
+
+.sb-runs-scroll { max-height:175px; overflow-y:auto; margin-top:5px; border:1px solid rgba(90,142,190,0.2); border-radius:6px; }
+.sb-runs-table { width:100%; border-collapse:collapse; font-size:11px; font-variant-numeric:tabular-nums; }
+.sb-runs-table th, .sb-runs-table td { padding:4px 5px; border-bottom:1px solid rgba(90,142,190,0.14); text-align:left; white-space:nowrap; }
+.sb-runs-table th { position:sticky; top:0; background:#102030; color:var(--text-muted); z-index:1; }
+.sb-run-tr { cursor:pointer; }
+.sb-run-tr:hover { background:rgba(245,200,76,0.12); }
+.sb-run-tr.is-hl { background:rgba(245,200,76,0.24); outline:1px solid rgba(245,200,76,0.75); }
+
 .sb-right-tabs { width:100%; display:grid; grid-template-columns:1fr 1fr; flex-shrink:0; }
 .sb-cards-stack { display:flex; flex-direction:column; gap:8px; }
 .sb-ans-card { padding:10px 11px; }

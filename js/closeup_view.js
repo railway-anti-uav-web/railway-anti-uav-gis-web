@@ -937,6 +937,9 @@ window.CloseupGraphics = (function () {
       }
       drawPathLL(m.ctx, simA.pathLL, m.w, m.h, view, colA, 3.0, [7, 5]);
       drawPathLL(m.ctx, simB.pathLL, m.w, m.h, view, "#36d39e", 3.0, [5, 4]);
+      if (Array.isArray(extra?.highlightPath) && extra.highlightPath.length > 1) {
+        drawPathLL(m.ctx, extra.highlightPath, m.w, m.h, view, "#ffe066", 3.2, []);
+      }
 
       // 起点与安全退避点 H
       const startS = xyToScreen(physics.llToXY(snapshot.startCoord), m.w, m.h, view);
@@ -1067,6 +1070,19 @@ window.CloseupGraphics = (function () {
       else t.ctx.lineTo(px, py);
     });
     t.ctx.stroke();
+    if (Array.isArray(extra?.highlightDists) && extra.highlightDists.length > 1) {
+      t.ctx.setLineDash([]);
+      t.ctx.strokeStyle = "#ffe066";
+      t.ctx.lineWidth = 2.6;
+      t.ctx.beginPath();
+      extra.highlightDists.forEach((d, i) => {
+        const px = xOf(i);
+        const py = yOf(d);
+        if (i === 0) t.ctx.moveTo(px, py);
+        else t.ctx.lineTo(px, py);
+      });
+      t.ctx.stroke();
+    }
     t.ctx.restore();
   }
 
