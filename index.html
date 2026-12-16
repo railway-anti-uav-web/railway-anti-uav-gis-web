@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>铁路低空安全监测与预测系统 · 三河站—大杨家坳段</title>
   <link rel="stylesheet" href="./vendor/leaflet.css" />
-  <link rel="stylesheet" href="./css/style.css?v=20261217a" />
+  <link rel="stylesheet" href="./css/style.css?v=20261217b" />
 </head>
 <body>
   <div class="app-shell">
@@ -544,7 +544,13 @@
               <strong>未来 60 秒距轨距离对比曲线</strong>
               <span class="muted-hint" id="sbCapReadout">当前设定下可用空速上限 V_cap = 6.20 m/s</span>
             </header>
-            <canvas id="sandboxTrendCanvas" width="880" height="175"></canvas>
+            <div class="sb-timeline-bar sb-only-py" id="sbTimelineBar">
+              <button type="button" class="btn-subtle btn-xs" id="btnSbPlayTimeline">▶ 播放</button>
+              <strong class="sb-time-cur" id="sbTimeSecText">+0s</strong>
+              <input type="range" id="sbTimeSlider" min="0" max="60" step="1" value="0" aria-label="未来 60 秒推演联动时间轴" />
+              <span class="sb-time-readout" id="sbTimeDistText">拖动或播放查看逐秒位置与距轨变化</span>
+            </div>
+            <canvas id="sandboxTrendCanvas" width="880" height="168"></canvas>
           </div>
         </section>
 
@@ -693,15 +699,15 @@
   <script src="./vendor/leaflet.js"></script>
   <!-- 本机有离线瓦片时加载索引，克隆后可直接使用参考图。 -->
   <script src="./offline_map/catalog.js" onerror="window.RAILWAY_TDT_OFFLINE = null"></script>
-  <script src="./js/exercise_core.js?v=20261217a"></script>
-  <script src="./js/physics_engine.js?v=20261217a"></script>
-  <script src="./js/geo_data.js?v=20261217a"></script>
-  <script src="./js/candidate_fields_data.js?v=20261217a"></script>
-  <script src="./js/realtime_world.js?v=20261217a"></script>
-  <script src="./js/map_view.js?v=20261217a"></script>
-  <script src="./js/closeup_view.js?v=20261217a"></script>
-  <script src="./js/monitor_reader.js?v=20261217a"></script>
-  <script src="./js/sandbox_reader.js?v=20261217a"></script>
-  <script src="./js/app_controller.js?v=20261217a"></script>
+  <script src="./js/exercise_core.js?v=20261217b"></script>
+  <script src="./js/physics_engine.js?v=20261217b"></script>
+  <script src="./js/geo_data.js?v=20261217b"></script>
+  <script src="./js/candidate_fields_data.js?v=20261217b"></script>
+  <script src="./js/realtime_world.js?v=20261217b"></script>
+  <script src="./js/map_view.js?v=20261217b"></script>
+  <script src="./js/closeup_view.js?v=20261217b"></script>
+  <script src="./js/monitor_reader.js?v=20261217b"></script>
+  <script src="./js/sandbox_reader.js?v=20261217b"></script>
+  <script src="./js/app_controller.js?v=20261217b"></script>
 </body>
 </html>

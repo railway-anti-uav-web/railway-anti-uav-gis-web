@@ -1927,6 +1927,15 @@ body.python-monitor #pageSandbox .slider-row { grid-template-columns:58px minmax
 .sb-run-tr:hover { background:rgba(245,200,76,0.12); }
 .sb-run-tr.is-hl { background:rgba(245,200,76,0.24); outline:1px solid rgba(245,200,76,0.75); }
 
+.sb-timeline-bar { display:grid; grid-template-columns:auto 38px minmax(120px,1fr) auto; align-items:center; gap:8px; padding:4px 2px 6px; font-size:11.5px; }
+.sb-time-cur { color:#67e4ff; text-align:right; font-variant-numeric:tabular-nums; }
+.sb-time-readout { color:#cde4f8; white-space:nowrap; font-variant-numeric:tabular-nums; font-size:11.5px; }
+#sandboxTrendCanvas { cursor:crosshair; }
+
+.sb-base-diff { margin:5px 0 4px; padding:6px 8px; border-radius:6px; background:rgba(245,200,76,0.11); border-left:3px solid #f5c84c; font-size:11.5px; line-height:1.45; color:#eef7ff; }
+.sb-base-diff b { color:#ffd96a; font-weight:600; }
+.sb-rank-badge { display:inline-block; padding:2px 8px; border-radius:5px; background:rgba(255,159,67,0.18); border:1px solid rgba(255,159,67,0.55); color:#ffc278; font-weight:700; font-size:12.5px; margin-right:6px; }
+
 .sb-right-tabs { width:100%; display:grid; grid-template-columns:1fr 1fr; flex-shrink:0; }
 .sb-cards-stack { display:flex; flex-direction:column; gap:8px; }
 .sb-ans-card { padding:10px 11px; }

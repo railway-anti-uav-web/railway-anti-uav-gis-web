@@ -968,6 +968,64 @@ window.CloseupGraphics = (function () {
       m.ctx.stroke();
       m.ctx.restore();
 
+      // 绘制处置方案落地/终点气泡提示
+      if (extra?.calloutText && Array.isArray(extra?.calloutCoord)) {
+        const cs = xyToScreen(physics.llToXY(extra.calloutCoord), m.w, m.h, view);
+        m.ctx.save();
+        m.ctx.beginPath();
+        m.ctx.arc(cs.x, cs.y, 5, 0, Math.PI * 2);
+        m.ctx.fillStyle = "#36d39e";
+        m.ctx.fill();
+        m.ctx.font = "bold 11px sans-serif";
+        const tw = m.ctx.measureText(extra.calloutText).width + 14;
+        const bx = Math.max(8, Math.min(m.w - tw - 8, cs.x + 10));
+        const by = Math.max(8, Math.min(m.h - 26, cs.y - 11));
+        m.ctx.fillStyle = "rgba(10, 28, 44, 0.92)";
+        m.ctx.strokeStyle = "#36d39e";
+        m.ctx.lineWidth = 1.2;
+        m.ctx.beginPath();
+        m.ctx.roundRect(bx, by, tw, 20, 5);
+        m.ctx.fill();
+        m.ctx.stroke();
+        m.ctx.fillStyle = "#d8fff0";
+        m.ctx.textAlign = "left";
+        m.ctx.textBaseline = "middle";
+        m.ctx.fillText(extra.calloutText, bx + 7, by + 10);
+        m.ctx.restore();
+      }
+
+      // 绘制 0–60s 联动时间轴当前秒的“不干预 A(+t)”与“选中方案 B(+t)”移动点位
+      const cSec = extra?.cursorSec;
+      if (Number.isInteger(cSec) && cSec > 0) {
+        const ptA = simA.pathLL[Math.min(cSec, simA.pathLL.length - 1)];
+        const ptB = simB.pathLL[Math.min(cSec, simB.pathLL.length - 1)];
+        m.ctx.save();
+        if (ptA) {
+          const sa = xyToScreen(physics.llToXY(ptA), m.w, m.h, view);
+          m.ctx.beginPath();
+          m.ctx.arc(sa.x, sa.y, 6, 0, Math.PI * 2);
+          m.ctx.fillStyle = colA;
+          m.ctx.fill();
+          m.ctx.strokeStyle = "#ffffff";
+          m.ctx.lineWidth = 2;
+          m.ctx.stroke();
+        }
+        if (ptB) {
+          const sb = xyToScreen(physics.llToXY(ptB), m.w, m.h, view);
+          m.ctx.beginPath();
+          m.ctx.arc(sb.x, sb.y, 6.5, 0, Math.PI * 2);
+          m.ctx.fillStyle = "#36d39e";
+          m.ctx.fill();
+          m.ctx.strokeStyle = "#ffffff";
+          m.ctx.lineWidth = 2;
+          m.ctx.stroke();
+          m.ctx.font = "bold 10.5px sans-serif";
+          m.ctx.fillStyle = "#ffffff";
+          m.ctx.fillText(`+${cSec}s`, sb.x + 9, sb.y - 6);
+        }
+        m.ctx.restore();
+      }
+
       drawWindBadge(m.ctx, m.w - 14, 14, wind);
     }
     drawScaleBar(m.ctx, 14, m.h - 14, view.ppm);
@@ -1082,6 +1140,39 @@ window.CloseupGraphics = (function () {
         else t.ctx.lineTo(px, py);
       });
       t.ctx.stroke();
+    }
+    // 0–60s 联动时间轴竖向游标与双曲线交点圆点
+    const cSec = extra?.cursorSec;
+    if (Number.isInteger(cSec) && cSec >= 0 && cSec <= 60) {
+      const cx = xOf(cSec);
+      const sA = simA.secSamples[Math.min(cSec, simA.secSamples.length - 1)];
+      const sB = simB.secSamples[Math.min(cSec, simB.secSamples.length - 1)];
+      t.ctx.setLineDash([3, 3]);
+      t.ctx.strokeStyle = "rgba(220, 242, 255, 0.72)";
+      t.ctx.lineWidth = 1.3;
+      t.ctx.beginPath();
+      t.ctx.moveTo(cx, pad.t);
+      t.ctx.lineTo(cx, pad.t + ch);
+      t.ctx.stroke();
+      t.ctx.setLineDash([]);
+      if (sA) {
+        t.ctx.beginPath();
+        t.ctx.arc(cx, yOf(sA.dist), 4.2, 0, Math.PI * 2);
+        t.ctx.fillStyle = colA;
+        t.ctx.fill();
+        t.ctx.strokeStyle = "#ffffff";
+        t.ctx.lineWidth = 1.4;
+        t.ctx.stroke();
+      }
+      if (sB) {
+        t.ctx.beginPath();
+        t.ctx.arc(cx, yOf(sB.dist), 4.5, 0, Math.PI * 2);
+        t.ctx.fillStyle = "#36d39e";
+        t.ctx.fill();
+        t.ctx.strokeStyle = "#ffffff";
+        t.ctx.lineWidth = 1.4;
+        t.ctx.stroke();
+      }
     }
     t.ctx.restore();
   }

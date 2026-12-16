@@ -10,12 +10,15 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
   let entryMode = "flight";       // "flight" | "field"
   let rightFieldView = "profile"; // 候选田块模式下右栏子视图："profile" | "sim"
   let baseline = null;            // 服务端返回的完整精度快照元数据
+  let initialBaselineSummary = null; // 未改参初始快照的首轮 20 次结论摘要，供调参后定量对比变化量
   let analysis = null;            // 最近一次完整或快速推演结果
   let fieldProfile = null;        // 最近一次候选田块网格画像
   let selectedMethod = null;      // 当前选中的处置方案 key
   let highlightRunIdx = null;     // 用户在 20 次明细表点击高亮的单次样本序号 (0..19)
   let liveStreamPaths = [];       // 流式计算期间已算完的扰动轨迹列表
   let liveStreamRuns = [];        // 流式计算期间已算完的样本行
+  let timelineSec = 0;            // 地图与 60s 曲线共享的时间轴当前秒数 (0..60)
+  let timelineTimer = null;       // 60s 推演动画播放定时器
 
   let quickTimer = null;
   let autoFullTimer = null;
@@ -27,13 +30,41 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
   const touched = new Set();
 
   const SLIDER_META = [
-    { id: "sbWindSpeed", valId: "sbWindSpeedVal", key: "windSpeed", unit: "m/s", digits: 1 },
-    { id: "sbWindBearing", valId: "sbWindBearingVal", key: "windBearing", unit: "°", digits: 0 },
-    { id: "sbBattery", valId: "sbBatteryVal", key: "battery", unit: "%", digits: 1 },
-    { id: "sbPayload", valId: "sbPayloadVal", key: "payload", unit: "kg", digits: 1 },
-    { id: "sbDelaySec", valId: "sbDelaySecVal", key: "pilotDelaySec", unit: "s", digits: 1 },
-    { id: "sbTrainShift", valId: "sbTrainShiftVal", key: "trainShiftSec", unit: "s", digits: 0 }
+    { id: "sbWindSpeed", valId: "sbWindSpeedVal", key: "windSpeed", label: "风速", unit: "m/s", digits: 1 },
+    { id: "sbWindBearing", valId: "sbWindBearingVal", key: "windBearing", label: "风向", unit: "°", digits: 0 },
+    { id: "sbBattery", valId: "sbBatteryVal", key: "battery", label: "电量", unit: "%", digits: 1 },
+    { id: "sbPayload", valId: "sbPayloadVal", key: "payload", label: "载荷", unit: "kg", digits: 1 },
+    { id: "sbDelaySec", valId: "sbDelaySecVal", key: "pilotDelaySec", label: "时延", unit: "s", digits: 1 },
+    { id: "sbTrainShift", valId: "sbTrainShiftVal", key: "trainShiftSec", label: "列车", unit: "s", digits: 0 }
   ];
+
+  function stopTimeline() {
+    if (timelineTimer) {
+      clearInterval(timelineTimer);
+      timelineTimer = null;
+    }
+    const btn = el("btnSbPlayTimeline");
+    if (btn) btn.textContent = "▶ 播放";
+  }
+
+  function toggleTimeline() {
+    if (!analysis) return;
+    if (timelineTimer) {
+      stopTimeline();
+      return;
+    }
+    if (timelineSec >= 60) timelineSec = 0;
+    const btn = el("btnSbPlayTimeline");
+    if (btn) btn.textContent = "⏸ 暂停";
+    timelineTimer = setInterval(() => {
+      timelineSec += 1;
+      if (timelineSec >= 60) {
+        timelineSec = 60;
+        stopTimeline();
+      }
+      renderCenterStage();
+    }, 115);
+  }
 
   function riskTone(levelKey) {
     return `tone-${levelKey || "normal"}`;
@@ -148,6 +179,30 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
       `可用空速上限 V_cap = ${Number(simA.cap).toFixed(2)} m/s · 风场 ${Number(eff.windSpeed).toFixed(1)} m/s（${physics.formatBearingText(eff.windBearing)}）`
       + (hlRun ? ` · 当前高亮第 #${hlRun.index + 1} 次样本` : "");
 
+    // 同步 0–60 秒共享播放时间轴读数
+    const sliderEl = el("sbTimeSlider");
+    if (sliderEl) sliderEl.value = String(timelineSec);
+    const secTextEl = el("sbTimeSecText");
+    if (secTextEl) secTextEl.textContent = `+${timelineSec}s`;
+    const sA = simA.secSamples?.[Math.min(timelineSec, (simA.secSamples.length || 1) - 1)];
+    const sB = simB.secSamples?.[Math.min(timelineSec, (simB.secSamples.length || 1) - 1)];
+    const distTextEl = el("sbTimeDistText");
+    if (distTextEl && sA && sB) {
+      distTextEl.textContent = `不干预 ${sA.dist.toFixed(1)} m ｜ ${bLabel} ${sB.dist.toFixed(1)} m`;
+    }
+
+    // 计算处置方案在轨外受控停桨或撤离终点的地图标注气泡
+    let calloutText = null, calloutCoord = null;
+    if (methodRow && selectedMethod !== "none" && Array.isArray(simB.pathLL) && simB.pathLL.length > 2) {
+      calloutCoord = simB.pathLL[simB.pathLL.length - 1];
+      if (["controlled_land", "brake_land", "capture"].includes(methodRow.effect)) {
+        const clrTxt = methodRow.clearedMedianSec ? `约 ${methodRow.clearedMedianSec}s 后` : "";
+        calloutText = `${methodRow.label}：${clrTxt}在轨外 ${simB.endDist}m 受控停桨`;
+      } else {
+        calloutText = `${methodRow.label}：+60s 撤至距轨 ${simB.endDist}m`;
+      }
+    }
+
     const snapForCanvas = {
       ...baseline,
       startCoord: eff.startCoord || baseline.startCoord,
@@ -164,7 +219,10 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
         envelope: analysis.quickOnly ? null : analysis.envelope,
         ensemblePaths: pathsToDraw,
         highlightPath: hlRun?.pathLL || null,
-        highlightDists: hlRun?.dists || null
+        highlightDists: hlRun?.dists || null,
+        cursorSec: timelineSec,
+        calloutText,
+        calloutCoord
       }
     );
   }
@@ -293,6 +351,29 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
       ? `本轮实际完成 ${analysis.totalPhysicsRuns} 条 60s×0.1s 物理轨迹积分（耗时 ${(analysis.elapsedMs / 1000).toFixed(1)}s）`
       : "";
 
+    // 若用户修改过滑块，定量展示“当前调参结果 vs 未改参初始快照基线”的变化量对比
+    let baseDiffHtml = "";
+    if (touched.size > 0 && initialBaselineSummary) {
+      const b0 = initialBaselineSummary;
+      const changedDesc = SLIDER_META
+        .filter(m => touched.has(m.key))
+        .map(m => {
+          const diff = Number(el(m.id).value) - Number(baseline[m.key] ?? 0);
+          return `${m.label}${diff >= 0 ? "+" : ""}${diff.toFixed(m.digits)}${m.unit}`;
+        })
+        .join("、");
+      const d100 = riskCard.count100 - b0.count100;
+      const d30 = riskCard.count30 - b0.count30;
+      const dMin = +(analysis.simA.minDist - b0.minDist).toFixed(1);
+      const fmtDelta = n => (n === 0 ? "不变" : n > 0 ? `+${n}` : `${n}`);
+      baseDiffHtml = `
+        <div class="sb-base-diff">
+          <div>相比初始基线（已调 <b>${changedDesc}</b>）：</div>
+          <div>定级 <b>${b0.levelText} → ${riskCard.levelText}</b> ｜ 入100m <b>${b0.count100}/${b0.sampleCount} → ${riskCard.count100}/${riskCard.sampleCount}</b>(${fmtDelta(d100)}) ｜ 入30m <b>${b0.count30}/${b0.sampleCount} → ${riskCard.count30}/${riskCard.sampleCount}</b>(${fmtDelta(d30)}) ｜ 基准最近距轨 <b>${b0.minDist}m → ${analysis.simA.minDist}m</b>(${dMin > 0 ? "+" : ""}${dMin}m)</div>
+        </div>
+      `;
+    }
+
     el("sbFlightCards").innerHTML = `
       <section class="panel-card sb-ans-card">
         <header class="sb-ans-head">
@@ -303,6 +384,7 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
           <span class="risk-pill ${riskTone(riskCard.levelKey)} sb-big-pill">${riskCard.levelText}</span>
           <span class="sb-count-line">${riskCard.summaryLine}</span>
         </div>
+        ${baseDiffHtml}
         ${runMetaNote ? `<div class="sb-card-note" style="margin-top:2px;">${runMetaNote}</div>` : ""}
         <details class="more-data" ${highlightRunIdx !== null ? "open" : ""}>
           <summary>查看 20 次扰动逐条实算明细（点任意行在地图高亮）</summary>
@@ -394,7 +476,9 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
 
     const useCoreMetric = Boolean(pf.routeInsideNearBand);
     const metricTitle = useCoreMetric ? "进 30m 核心区" : "进 100m 近轨带";
-    const rankStr = pf.rank ? `排名 ${pf.rank} / ${pf.evaluatedTotal || "已评估"}` : `${pf.status}（航线最近距轨 ${pf.routeTrackDist} m）`;
+    const rankStr = pf.rank
+      ? `<span class="sb-rank-badge">风险排名 第 ${pf.rank} / ${pf.evaluatedTotal || "已评估"} 块</span><span>航线最近距轨 ${pf.routeTrackDist} m</span>`
+      : `<b>${pf.status}</b>（航线最近距轨 ${pf.routeTrackDist} m）`;
     const p100Pct = Math.round((pf.p100 || 0) * 100);
     const p30Pct = Math.round((pf.p30 || 0) * 100);
     const pTrPct = Math.round((pf.pTrain || 0) * 100);
@@ -416,14 +500,15 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
     }).join("");
 
     const rep = pf.representative;
+    const repPass = rep?.pass || rep?.startPass || "第 1 趟";
     const repHtml = rep
-      ? `<div>风速 <b>${rep.windSpeed} m/s</b> · 吹向 <b>${rep.windBearing}°</b> · 电量 <b>${rep.battery}%</b> · <b>${rep.startPass}</b>出发 → 最近距轨 <b>${rep.minDist} m</b></div>`
+      ? `<div>风速 <b>${rep.windSpeed} m/s</b> · 吹向 <b>${rep.windBearing}°</b> · 电量 <b>${rep.battery}%</b> · <b>${repPass}</b>出发 → 最近距轨 <b>${rep.minDist} m</b></div>`
       : `<div>全部组合均保持在安全范围外</div>`;
 
     box.innerHTML = `
       <section class="panel-card sb-ans-card">
         <header class="sb-ans-head"><span>1. 这块田风险多高</span><span class="muted-hint">共 ${pf.runs} 次网格推演</span></header>
-        <div class="sb-when-text"><b>${rankStr}</b></div>
+        <div class="sb-when-text">${rankStr}</div>
         <div style="font-size:12px;margin-top:4px;">${pf.runs} 次推演中 <b>${p100Pct}%</b> 入 100m 带 · <b>${p30Pct}%</b> 入 30m 核心区 · 列车交叠 <b>${pTrPct}%</b></div>
         <div class="sb-card-note">${pf.dataNote}</div>
       </section>
@@ -586,6 +671,17 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
           } else if (ev.type === "done") {
             analysis = ev.result;
             selectedMethod = ev.result.selectedMethod;
+            if (touched.size === 0 && ev.result.cards?.riskCard) {
+              const rc = ev.result.cards.riskCard;
+              initialBaselineSummary = {
+                levelText: rc.levelText,
+                count100: rc.count100,
+                count30: rc.count30,
+                countTrain: rc.countTrain,
+                sampleCount: rc.sampleCount,
+                minDist: ev.result.simA.minDist
+              };
+            }
             setProgress(false);
             setStatus(`实算完成：共 ${ev.result.totalPhysicsRuns} 轮轨迹积分（${(ev.result.elapsedMs / 1000).toFixed(1)}s）`);
             renderAll();
@@ -615,6 +711,9 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
       const snap = await res.json();
       if (!res.ok) throw new Error(snap.detail || "复制在飞目标失败");
       baseline = snap;
+      initialBaselineSummary = null;
+      stopTimeline();
+      timelineSec = 0;
       touched.clear();
       selectedMethod = null;
       highlightRunIdx = null;
@@ -647,6 +746,9 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
       const snap = await res.json();
       if (!res.ok) throw new Error(snap.detail || "载入候选田块失败");
       baseline = snap;
+      initialBaselineSummary = null;
+      stopTimeline();
+      timelineSec = 0;
       touched.clear();
       selectedMethod = null;
       highlightRunIdx = null;
@@ -761,6 +863,23 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
       if (el("sandboxFieldSelect").value) captureCandidateField(el("sandboxFieldSelect").value);
     });
     el("showWorkRoute").addEventListener("change", renderCenterStage);
+
+    // 地图与 60 秒曲线共享的播放/拖动时间轴及点击曲线跳转秒数
+    el("btnSbPlayTimeline").addEventListener("click", toggleTimeline);
+    el("sbTimeSlider").addEventListener("input", e => {
+      stopTimeline();
+      timelineSec = Number(e.target.value) || 0;
+      renderCenterStage();
+    });
+    el("sandboxTrendCanvas").addEventListener("pointerdown", e => {
+      if (!analysis) return;
+      const rect = e.currentTarget.getBoundingClientRect();
+      const padL = 44, padR = 16;
+      const ratio = (e.clientX - rect.left - padL) / Math.max(1, rect.width - padL - padR);
+      stopTimeline();
+      timelineSec = Math.max(0, Math.min(60, Math.round(ratio * 60)));
+      renderCenterStage();
+    });
 
     el("sbRightTabProfile").addEventListener("click", () => {
       rightFieldView = "profile";
