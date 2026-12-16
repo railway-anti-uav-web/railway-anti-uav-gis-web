@@ -60,6 +60,9 @@ def predict_60s(work: Work, state: State, wind: Vec2, sections, trains_by_second
     minimum, closest_at = inf, 0
     near = core = None
     saturated_steps = 0
+    last_pos = None
+    detail = None
+    distance = band_distance = inf
     for tick in range(HORIZON * STEPS + 1):
         saturated = False
         if tick:
@@ -67,12 +70,14 @@ def predict_60s(work: Work, state: State, wind: Vec2, sections, trains_by_second
             saturated = motion.saturated
             saturated_steps += int(saturated)
 
-        # 真实几何距离包含端点。带区使用平头折线，不能向短隧内延伸。
-        detail = nearest_on_track_detailed(state.position, sections)
-        distance = detail["distance"]
-        if not isfinite(distance):
-            raise ValueError("预测需要至少一条有效的地表铁路边")
-        band_distance = distance_to_track(state.position, sections, flat_ends=True)
+        # 真实几何距离包含端点。带区使用平头折线，不能向短隧内延伸；停地/悬停位置未变时直接复用上次投影。
+        if state.position != last_pos:
+            last_pos = state.position
+            detail = nearest_on_track_detailed(last_pos, sections)
+            distance = detail["distance"]
+            if not isfinite(distance):
+                raise ValueError("预测需要至少一条有效的地表铁路边")
+            band_distance = distance_to_track(last_pos, sections, flat_ends=True)
         if distance < minimum:
             minimum, closest_at = distance, tick / STEPS
         if near is None and band_distance <= 100:

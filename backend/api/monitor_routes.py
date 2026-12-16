@@ -49,7 +49,8 @@ def build_monitor(*, timer=monotonic, scripted=False) -> Monitor:
         return world, events
 
     world, events = create("gust")
-    return Monitor(world, events, scene["labels"], timer=timer, factory=create)
+    return Monitor(world, events, scene["labels"], timer=timer, factory=create,
+                   stations=scene.get("sensorStations", []))
 
 
 _monitor = None
@@ -82,19 +83,25 @@ class Version(BaseModel):
 
 
 class ResponseInput(Version):
-    """按同一演练和架次接收模拟回执。"""
+    """按同一演练和架次接收模拟回执、设备柔性驱离与单机手动接管。"""
 
     id: str = Field(min_length=1, max_length=32)
     flightId: int = Field(gt=0)
     action: Literal["notice", "ack", "turn", "divert", "report", "rail", "resume", "signal",
-                    "verify", "contact", "unreachable", "no_reply"]
+                    "verify", "contact", "unreachable", "no_reply", "countermeasure", "manual"]
     route: Literal["divert", "turn"] | None = None
+    method: Literal["acoustic", "gps_spoof", "em_directional", "companion_uav",
+                    "laser_dazzle", "capture_net"] | None = None
 
     @model_validator(mode="after")
     def check_route(self):
-        """提醒可附带演练方案，不能借其他事件改变已选方案。"""
+        """提醒可附带演练方案，设备驱离必须且只能指定一项设备手段。"""
         if self.route and self.action != "notice":
             raise ValueError("只有提醒事件能指定模拟路线")
+        if self.method and self.action != "countermeasure":
+            raise ValueError("只有设备驱离事件能指定手段")
+        if self.action == "countermeasure" and not self.method:
+            raise ValueError("设备驱离事件必须指定手段")
         return self
 
 
@@ -112,7 +119,7 @@ class Control(Version):
     """约束共享演练的控制类型，按操作检查必填参数。"""
 
     action: Literal["scene", "wind", "dispatch", "delay", "restrict", "speed", "pause",
-                    "pilot", "arrivals", "weather", "spawn"]
+                    "pilot", "escalate", "arrivals", "weather", "spawn"]
     enabled: bool | None = None
     pilotDelay: int | None = Field(default=None, ge=2, le=60)
     multiplier: Literal[1, 2, 5] | None = None
@@ -149,10 +156,10 @@ def control(data: Control, response: Response) -> dict:
 
 
 @router.get("/history")
-def history(session: str, second: int, response: Response) -> dict:
-    """回放指定秒的场景与预测，绝不把它写回当前世界。"""
+def history(session: str, second: int, response: Response, revision: int | None = None) -> dict:
+    """回放指定秒或暂停同秒特定操作步的场景与预测，绝不把它写回当前世界。"""
     response.headers["Cache-Control"] = "no-store"
     try:
-        return current_monitor().review(session, second)
+        return current_monitor().review(session, second, revision=revision)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

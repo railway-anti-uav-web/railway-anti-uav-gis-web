@@ -16,6 +16,11 @@ def freeze(service):
     state._reports = service._reports.copy()
     state._due = deepcopy(service._due)
     state._lost = service._lost.copy()
+    state._manual_locks = service._manual_locks.copy()
+    state._event_revs = service._event_revs.copy()
+    state._step_archive = {}
+    state._stations = service._stations
+    state._auto_escalate = service._auto_escalate
     state._trails = {k: tuple(t) for k, t in service._trails.items()}
     state._labels = service._labels.copy()
     state._routes = service._routes.copy()
@@ -58,7 +63,7 @@ def pilot_step(service):
         if record.ack is None and now >= due["ack"]:
             world.apply("ack", id=name, flightId=number)
         if now >= due["turn"]:
-            service._save_before(name)
+            service._save_before(name, lock_action=True)
             change_route(service, key, flight, due["route"])
 
 

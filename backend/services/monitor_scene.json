@@ -899,5 +899,37 @@
         "ratedPayload": 30
       }
     }
+  ],
+  "sensorStations": [
+    {
+      "id": "SEN-RADAR-W",
+      "name": "桥西低空雷达站",
+      "type": "雷达 / 射频",
+      "rangeMeters": 1650,
+      "coord": [
+        31.2685,
+        115.1934
+      ]
+    },
+    {
+      "id": "SEN-EO-BRIDGE",
+      "name": "高墩桥光电点",
+      "type": "光电跟踪",
+      "rangeMeters": 950,
+      "coord": [
+        31.272,
+        115.2062
+      ]
+    },
+    {
+      "id": "SEN-RADAR-E",
+      "name": "三河站监测点",
+      "type": "雷达 / UOM 接入",
+      "rangeMeters": 1950,
+      "coord": [
+        31.2736383,
+        115.2148713
+      ]
+    }
   ]
 }
