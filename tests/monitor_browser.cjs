@@ -80,7 +80,7 @@ async function run() {
       assert.ok(initial < 15, "写入检查需要新启动的演练");
       // 手动回执测试不能与自动回执倒计时竞争，自动分支由 monitor_controls 单独覆盖。
       await page.locator("#btnToggleDrawer").click();
-      await page.locator("#chkAutoPilotResp").uncheck();
+      assert.equal(await page.locator("#chkAutoPilotResp").isChecked(),false);
       await page.waitForFunction(()=>!window.__RAILWAY_WORLD__.getViewFrame().autoPilotResponse);
       await page.locator("#btnToggleDrawer").click();
       const command = async action => {
@@ -101,9 +101,17 @@ async function run() {
       assert.ok((await command("report")).response.reportedSec != null);
       await page.locator('[data-select-target="B"]').click();
       await page.waitForFunction(() => window.__RAILWAY_WORLD__.getViewFrame().worldSec >= 24,null,{timeout:30000});
-      assert.equal((await command("notice")).disposition.ackSec,null);
+      await page.locator('[data-route="turn"]').click();
+      const notified=await command("notice");
+      assert.equal(notified.disposition.ackSec,null);
+      assert.equal(notified.response.contact.requestedRoute,"turn");
+      assert.equal(notified.response.due,null);
+      assert.ok(await page.locator('[data-pilot-event="turn"]').isHidden());
+      await capture("等待回执");
       const acknowledged = await command("ack");
       assert.ok(acknowledged.disposition.ackSec != null && acknowledged.disposition.turnStartSec == null);
+      assert.ok(await page.locator('[data-pilot-event="turn"]').isVisible());
+      assert.ok(await page.locator('[data-pilot-event="divert"]').isHidden());
       await capture("回执");
       const turning = await command("turn");
       assert.ok(turning.disposition.turnStartSec != null && turning.disposition.clearedSec == null);

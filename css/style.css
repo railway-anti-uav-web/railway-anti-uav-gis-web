@@ -1858,6 +1858,18 @@ button:disabled {
 
 
 /* 仅调整后端演练的长标签与对照区，双击文件时原布局不变。 */
+/* 飞手响应区使用监测页原来的双列布局。选方案与执行分开，试算不能显示成已执行。 */
+.python-monitor #pilotChoice {margin:8px 0}
+.python-monitor .pilot-choice-head {display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px;font-size:12px;color:#abc0d5}
+.python-monitor #pilotMode {color:#5bd6fa}
+.python-monitor #pilotOptions {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:6px}
+.python-monitor #pilotOptions button {font:inherit;font-size:13px;font-weight:600;text-align:left;color:#c3d2df;background:#102032;border:1px solid #314963;border-radius:7px;padding:7px 9px;cursor:pointer}
+.python-monitor #pilotOptions button[aria-pressed=true] {color:#e5f9ff;background:#10344e;border-color:#3bc2fc}
+.python-monitor #pilotOptions button[aria-pressed=true]::before {content:"✓ ";color:#52d8ff}
+.python-monitor #pilotOptions small {display:block;margin-top:3px;font-weight:400;font-size:11px;line-height:1.4}
+.python-monitor #pilotOptions .is-risk {color:#ffbf80}
+.python-monitor #pilotDelayBox:not([hidden]) {display:flex;align-items:center;gap:6px;font-size:12px;color:#afc4d8}
+.python-monitor #pilotDelay {width:auto;flex:1;min-width:0;padding:4px}
 .python-monitor #responseCard #pilotActions {grid-template-columns:repeat(2,minmax(0,1fr))}
 .python-monitor .trend-chart-header,.python-monitor .trend-legend-inline {flex-wrap:wrap;row-gap:4px}
 .python-monitor .trend-legend-inline {font-size:11px;white-space:nowrap;gap:5px}

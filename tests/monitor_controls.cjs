@@ -50,6 +50,30 @@ async function run(){
     assert.ok((await page.locator("#detailMetaLine").innerText()).includes("老张（#P-02）"));
     assert.ok(await page.locator('input[name="baseTileMode"][value="online"]').isChecked());
     await capture("输入抽屉");
+    // 复现反馈截图风场，暂停下核对 B 机的两条试算和未回应分支。
+    for (const [field,value] of [["inputWindSpeed","11.9"],["inputWindBearing","169"]]) {
+      const response=page.waitForResponse(r=>r.url().endsWith("/monitor/control"));
+      await page.locator("#"+field).evaluate((input,v)=>{
+        input.value=v;
+        input.dispatchEvent(new Event("input",{bubbles:true}));
+        input.dispatchEvent(new Event("change",{bubbles:true}));
+      },value);
+      const result=await (await response).json();
+      await page.waitForFunction(rev=>window.__RAILWAY_WORLD__.getViewFrame().revision===rev,result.revision);
+    }
+    await page.locator("#btnToggleDrawer").click();
+    await page.locator('[data-route="divert"]').click();
+    assert.ok((await page.locator("#pilotMode").innerText()).includes("手动"));
+    const input=await frame();
+    assert.equal(input.wind.speed,11.9);
+    assert.equal(input.wind.bearing,169);
+    assert.equal(input.selectedTargetId,"B");
+    await capture("B机手动方案");
+    await click('[data-pilot-event="notice"]');
+    const waiting=await click('[data-pilot-event="no_reply"]');
+    assert.equal(waiting.targets.find(t=>t.id==="B").response.due,null);
+    await capture("B机未回应");
+    await page.locator("#btnToggleDrawer").click();
     const busy=await click('[data-scenario="busy"]');
     assert.equal(busy.targets.length,6);
     await click('[data-scenario="clean"]');
@@ -65,6 +89,25 @@ async function run(){
     assert.ok((await page.locator("#cmPreviewList").innerText()).includes("仅记录通报"));
     await page.locator("#comparisonDetail summary").click();
     await capture("地块投放");
+    await click("#btnPlayPause");
+    await page.locator("#btnToggleDrawer").click();
+    await click('[data-pilot-event="verify"]');
+    await capture("人工核验");
+    await click('[data-pilot-event="unreachable"]');
+    assert.ok(await page.locator('[data-pilot-event="notice"]').isHidden());
+    await click('[data-pilot-event="verify"]');
+    await click('[data-pilot-event="contact"]');
+    assert.equal((await frame()).targets[0].registered,false);
+    assert.ok((await page.locator("#detailMetaLine").innerText()).includes("未报备"));
+    await click('[data-pilot-event="notice"]');
+    await click('[data-pilot-event="no_reply"]');
+    assert.equal((await frame()).targets[0].response.status,"未回应");
+    await capture("未回应");
+    await page.locator("#btnToggleDrawer").click();
+    await click("#chkAutoPilotResp");
+    assert.equal((await frame()).pilotDelay,15);
+    await page.selectOption("#pilotDelay","6");
+    await page.waitForFunction(()=>window.__RAILWAY_WORLD__.getViewFrame().pilotDelay===6);
     await click('[data-scenario="gust"]');
     await page.locator('[data-select-target="B"]').click();
     await click("#btnToggleSignal");
@@ -86,6 +129,8 @@ async function run(){
     // 改变单个输入，暂停下比较同秒两种响应曲线。
     await page.locator("#btnToggleDrawer").click();
     await click('[data-wind-preset="7.2,206"]');
+    assert.equal((await frame()).pilotDelay,6);
+    assert.ok((await frame()).autoPilotResponse);
     await page.locator("#btnToggleDrawer").click();
     await capture("新监测");
     await page.locator("#comparisonDetail summary").click();

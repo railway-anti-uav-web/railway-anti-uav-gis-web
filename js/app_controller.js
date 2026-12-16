@@ -548,7 +548,7 @@
                   <span>${t.title}</span>
                   <span class="risk-pill ${riskToneClass(levelKey)}">${t.risk?.levelText || "常态"}</span>
                 </div>
-                <div class="t-sub-line">${t.registered ? (backendMode && !t.pilotName ? "模拟登记" : `${t.pilotName} · ${t.planCode}`) : "身份待核验"} · ${subTtc}</div>
+                <div class="t-sub-line">${t.registered ? (backendMode && !t.pilotName ? "模拟登记" : `${t.pilotName} · ${t.planCode}`) : (backendMode && t.response?.contactable ? "未报备 · 已模拟联系" : "身份待核验")} · ${subTtc}</div>
               </div>
               <div class="t-right">
                 <span class="t-dist ${riskToneClass(levelKey)}">${curDist.toFixed(0)} m ${arrow}</span>
@@ -629,7 +629,8 @@
     const batText = obs.battery !== null ? `电量 ${obs.battery.toFixed(1)}%` : "电量 未知";
     const loadLabel = target.symbol === "sprayer" ? "药液" : "载荷";
     const loadText = obs.payload !== null ? `${loadLabel} ${obs.payload.toFixed(1)} kg` : "载荷 未知";
-    const idText = target.registered ? (backendMode && !target.pilotName ? "模拟登记" : `${target.pilotName}（${target.planCode}）`) : "身份待核验";
+    const idText = target.registered ? (backendMode && !target.pilotName ? "模拟登记" : `${target.pilotName}（${target.planCode}）`) :
+      backendMode && target.response?.contactable ? "未报备 · 已模拟联系" : "身份待核验";
     document.getElementById("detailMetaLine").textContent = `${target.modelName} · ${idText} · ${batText} · ${loadText}`;
 
     // 沙盘原时刻和当前滚动预测分列显示，目标切换时只读该架次的试算。

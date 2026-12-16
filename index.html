@@ -185,6 +185,15 @@
                   <input type="checkbox" id="chkAutoPilotResp" checked />
                   <span>发出提醒后按飞手时延自动回执转向</span>
                 </label>
+                <!-- 只在后端演练启用自动响应后显示，手动模式不使用计时器。 -->
+                <label id="pilotDelayBox" hidden>下次提醒至执行
+                  <select id="pilotDelay" aria-label="自动响应总时延">
+                    <option value="15">15 秒</option>
+                    <option value="30">30 秒</option>
+                    <option value="60">60 秒</option>
+                    <option value="6">6 秒</option>
+                  </select>
+                </label>
                 <label class="check-row compact-check">
                   <input type="checkbox" id="chkAutoEscalate" checked />
                   <span>低级手段未见效时自动逐级升级</span>
@@ -320,11 +329,22 @@
             <button type="button" class="btn-warn" id="btnActionRailDuty">列车限速 / 通报行车</button>
           </div>
           <!-- Python 监测入口只提交模拟事件。原文件入口继续使用上方原有按钮。 -->
+          <div id="pilotChoice" hidden>
+            <div class="pilot-choice-head"><strong id="pilotMode"></strong><span id="pilotHint"></span></div>
+            <div id="pilotOptions" role="group" aria-label="飞手模拟方案">
+              <button type="button" data-route="divert">飞手转离</button>
+              <button type="button" data-route="turn">返回起点</button>
+            </div>
+          </div>
           <div class="action-btn-row" id="pilotActions" hidden>
+            <button type="button" class="btn-primary" data-pilot-event="verify" hidden>发起人工核验</button>
+            <button type="button" class="btn-primary" data-pilot-event="contact" hidden>模拟已联系飞手</button>
+            <button type="button" class="btn-chip" data-pilot-event="unreachable" hidden>模拟未联系上</button>
             <button type="button" class="btn-primary" data-pilot-event="notice">模拟提醒飞手</button>
             <button type="button" class="btn-primary" data-pilot-event="ack">模拟飞手回执</button>
-            <button type="button" class="btn-primary" data-pilot-event="divert">模拟飞手转离</button>
-            <button type="button" class="btn-chip" data-pilot-event="turn">模拟返航至起点</button>
+            <button type="button" class="btn-chip" data-pilot-event="no_reply" hidden>模拟未回应</button>
+            <button type="button" class="btn-primary" data-pilot-event="divert">模拟执行转离</button>
+            <button type="button" class="btn-primary" data-pilot-event="turn">模拟执行返航</button>
             <button type="button" class="btn-chip" data-pilot-event="resume">换电恢复作业</button>
             <button type="button" class="btn-warn" data-pilot-event="rail">模拟通报并调整列车</button>
             <button type="button" class="btn-warn" data-pilot-event="report">仅记录通报</button>
