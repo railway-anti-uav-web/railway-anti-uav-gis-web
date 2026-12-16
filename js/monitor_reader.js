@@ -23,7 +23,7 @@ window.createMonitorReader = function createMonitorReader() {
     const pilotAct = ["turn","divert"].includes(t?.prediction.cooperative?.action)
       ? t.prediction.cooperative.action : (t?.response.contact?.requestedRoute || t?.response.comparison || "divert");
     el("btnSimPilotTurn").textContent = pilotAct==="turn" ? "模拟执行返航" : "模拟执行转离";
-    for (const node of all("#pilotOptions button, #deviceCmList [data-exec-cm], #cmPreviewList [data-exec-cm]")) node.disabled = locked || sending;
+    for (const node of all("#pilotOptions button, #btnExecRecCm, #deviceCmList [data-exec-cm], #cmPreviewList [data-exec-cm]")) node.disabled = locked || sending;
     el("btnToggleSignal").textContent = t?.signalLost ? "恢复选中机信号" : "中断选中机信号";
   }
 
@@ -209,7 +209,9 @@ window.createMonitorReader = function createMonitorReader() {
     const waiting = r.due ? "自动模拟"+(r.due.route==="turn"?"返航":"转离")+"还剩 "+
       Math.max(0,r.due.turn-view.worldSec)+" 秒。" : "";
     const displayed = p.cooperative;
-    const comparisonText = displayed && r.alternatives.every(a=>a.ttc30!=null) ? "两种试算均涉及核心区，仍需人工复核。" : displayed && displayed.action !== r.comparison
+    const comparisonText = displayed && r.alternatives.length > 0 && r.alternatives.every(a=>a.ttc30!=null)
+      ? "两种试算均涉及核心区，仍需人工复核。"
+      : displayed && displayed.action !== r.comparison
       ? "当前对照"+displayed.label+"，最近距轨 "+p.minDist+" → "+displayed.minDist+" m。"+
         (displayed.ttc30!=null?"仍涉及核心区。":displayed.ttc100==null?"未预计入带。":"仍涉及近轨带。")
       : r.explanation;
@@ -257,15 +259,28 @@ window.createMonitorReader = function createMonitorReader() {
       const tag = target.previousPrediction.lockedForAction ? "执行前原预测" : "变更前";
       old.lastChild.textContent = tag+" · "+(view.worldSec-target.previousPrediction.computedAtSec)+" 秒前";
     }
-    // 首屏直出《一至三级柔性驱离手段》列表（无需展开折叠项即可预览 60s 轨迹和下发执行）；折叠区保留原有飞手路线备选与通报说明。
+    // 首屏直出《一至三级柔性驱离手段》列表与顶部系统推荐横幅（无需展开折叠项即可看懂推荐依据、预览 60s 轨迹和一键执行）。
     const deviceBox = el("deviceCmBox");
     const deviceList = el("deviceCmList");
+    const recBanner = el("deviceCmRecBanner");
     const cms = target.countermeasures || [];
     if (view.monitorVersion < 4) {
       deviceBox.hidden = false;
+      recBanner.hidden = true;
       deviceList.innerHTML = `<div class="muted-hint" style="color:#f5c84c;padding:6px;">当前连接的 Python 后端仍是旧进程（版本 v${view.monitorVersion||1}），请关闭旧窗口并重新双击「启动模型后端.bat」后刷新页面。</div>`;
     } else {
       deviceBox.hidden = target.signalLost || !cms.length;
+      const recItem = cms.find(m => m.recommended && m.available);
+      const canExecRec = recItem && !view.reviewMode && d.landedSec == null &&
+        !(d.activeMethodKey === recItem.key && d.clearedSec == null) &&
+        (recItem.key !== "sms_voice" || r.actions.includes("notice"));
+      recBanner.hidden = !canExecRec;
+      if (canExecRec) {
+        el("deviceCmRecReason").textContent = "系统推荐：" + (recItem.recommendReason || `优先采用${recItem.tierTag}·${recItem.name}`);
+        const recBtn = el("btnExecRecCm");
+        recBtn.dataset.execCm = recItem.key;
+        recBtn.textContent = `★ 执行${recItem.tierTag}·${recItem.name}`;
+      }
       const cmNodes = cms.map(m => {
         const row = document.createElement("div");
         const isAct = d.activeMethodKey === m.key && d.clearedSec == null;

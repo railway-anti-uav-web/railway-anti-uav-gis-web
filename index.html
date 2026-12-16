@@ -351,11 +351,15 @@
             <button type="button" class="btn-warn" data-pilot-event="report">仅记录通报</button>
           </div>
           <div id="pilotMessage" class="metric-sub" role="status" hidden></div>
-          <!-- 一至三级柔性驱离手段首屏直出区（无需展开折叠项即可查看射程、预演轨迹与一键执行） -->
+          <!-- 一至三级柔性驱离手段首屏直出区（无需展开折叠项即可查看系统推荐理由、射程预演轨迹与一键执行） -->
           <div class="device-cm-box" id="deviceCmBox" hidden>
             <div class="device-cm-head">
               <strong>一至三级柔性驱离手段</strong>
               <span class="muted-hint" id="deviceCmHint">点行预览 60s 轨迹 · 右侧执行</span>
+            </div>
+            <div class="cm-rec-banner" id="deviceCmRecBanner" hidden>
+              <div class="cm-rec-text" id="deviceCmRecReason"></div>
+              <button type="button" class="btn-primary btn-xs" id="btnExecRecCm">★ 一键执行推荐</button>
             </div>
             <div class="cm-preview-list" id="deviceCmList"></div>
           </div>

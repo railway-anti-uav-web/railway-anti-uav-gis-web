@@ -382,8 +382,8 @@
     world.selectTarget(row.getAttribute("data-select-target"));
   });
 
-  // 右侧分级驱离手段预演列表（首屏直出区与折叠备选区共用）：支持人工一键点选任意可用手段接管执行
-  for (const listId of ["cmPreviewList", "deviceCmList"]) {
+  // 右侧分级驱离手段预演列表（首屏直出区含顶部一键推荐按钮与折叠备选区共用）：支持一键执行推荐或人工越级接管
+  for (const listId of ["cmPreviewList", "deviceCmBox"]) {
     delegatePress(listId, "[data-exec-cm]", btn => {
       const frame = world.getViewFrame();
       if (frame.reviewMode) return;
@@ -751,6 +751,18 @@
     deviceBoxEl.hidden = !showCmTable;
     if (showCmTable) {
       const activeKey = target.disposition.activeMethodKey;
+      const recBannerEl = document.getElementById("deviceCmRecBanner");
+      const recItem = risk.rank >= 2 ? cms.find(m => m.recommended && m.available) : null;
+      const canExecRec = recItem && !frame.reviewMode && obs.mode !== "controlled_landed" &&
+        !(activeKey === recItem.key && target.disposition.stage !== "cleared");
+      recBannerEl.hidden = !canExecRec;
+      if (canExecRec) {
+        document.getElementById("deviceCmRecReason").textContent =
+          `系统推荐：优先采用${recItem.tierTag}·${recItem.name}（${recItem.summaryText}）`;
+        const recBtn = document.getElementById("btnExecRecCm");
+        recBtn.dataset.execCm = recItem.key;
+        recBtn.textContent = `★ 执行${recItem.tierTag}·${recItem.name}`;
+      }
       const cmHtml = cms
         .map(m => {
           const isRec = risk.rank >= 2 && m.recommended;

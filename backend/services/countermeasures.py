@@ -61,6 +61,23 @@ def _is_feasible(base_pred: dict, run_pred: dict, effect: str) -> bool:
     return _end_dist(run_pred) > 100.0 and run_pred["minDist"] >= base_pred["minDist"] + 6.0
 
 
+def _recommend_reason(pick: dict, risk_rank: int, rows_by_key: dict[str, dict]) -> str:
+    """根据当前风险等级与低级手段预演结果，生成一句清晰易懂的系统推荐理由。"""
+    if not pick["feasible"]:
+        return f"当前风况下常规飞离受阻，优先推荐距轨最远的「{pick['name']}」并建议联动列车限速"
+    if pick["tier"] == 1:
+        if pick["key"] == "sms_voice":
+            return "已报备可联系飞手且 60s 预演可脱离 100m 带，优先推荐最低干预的短信/电话劝离"
+        return "目标未报备且在 500m 声学射程内，优先推荐零电磁污染的一级定向声学驱离"
+    if pick["tier"] == 2:
+        t1_blocked = all(not rows_by_key[k]["available"] or not rows_by_key[k]["feasible"]
+                         for k in ("sms_voice", "acoustic") if k in rows_by_key)
+        if risk_rank == 2 and t1_blocked:
+            return f"一级劝离/声学在当前风场或联络条件下仍涉近轨带，自动升级推荐二级「{pick['name']}」"
+        return f"目标已达警戒/高危，匹配二级主动响应推荐「{pick['name']}」"
+    return f"目标逼近核心区或与列车时空交叠，推荐三级强制处置「{pick['name']}」"
+
+
 def _summary_text(avail: bool, blocked: list[str], delay: float, run_pred: dict | None, effect: str) -> str:
     """生成右栏比选表每行手段下方的紧凑定量摘要文案。"""
     if not avail or run_pred is None:
@@ -170,6 +187,7 @@ def preview_countermeasures(target: dict, flight, track, trains: list[list[dict]
             pick = max(avail_list, key=lambda r: r["minDist"] or -1.0) if avail_list else None
     if pick is not None:
         pick["recommended"] = True
+        pick["recommendReason"] = _recommend_reason(pick, risk_rank, rows_by_key)
 
     # 输出顺序：推荐项置顶 → 当前执行项 → 其余可用项（按级别升序）→ 不可用受限项
     ordered = sorted(
