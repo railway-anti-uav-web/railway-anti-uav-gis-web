@@ -14,7 +14,8 @@ from model_library.risk import from_observation
 
 from .response import available, describe
 from .comparison import priority, assess
-from .session import change_route, freeze, pilot_step, schedule_response, spawn
+from .session import change_route, freeze, pilot_step, schedule_response
+from .entry.targets import sample_free_field, spawn
 
 
 def _event(row: dict) -> dict:
@@ -22,7 +23,8 @@ def _event(row: dict) -> dict:
     sec = int(row["at"]) + START_SECONDS
     action = row["action"]
     name = row.get("id", "")
-    title = {"wind": "模拟风况变化", "delay": "待进段列车延后", "join": "加入演练",
+    title = {"failsafe": "模拟保护落地待回收", "resupply": "低电补给", "relaunch": "已补给复飞",
+             "autoWeather": "模拟分时变风", "wind": "模拟风况变化", "delay": "待进段列车延后", "join": "加入演练",
              "dispatch": "加开模拟列车", "restrict": "模拟班次调整", "resume": "恢复作业",
              "signal": "模拟观测变化", "rail": "模拟行车联动", "risk": "风险变化",
              "notice": "已模拟提醒飞手", "ack": "飞手模拟回执", "turn": "模拟飞手开始返航",
@@ -32,7 +34,7 @@ def _event(row: dict) -> dict:
     detail = row.get("phase") or (f"架次 {row['flightId']}" if name else "")
     if action == "turn" and row.get("route") == "divert":
         title = "模拟飞手开始转离"
-    if action == "wind":
+    if action in ("wind", "autoWeather"):
         detail = f"{row['speed']} m/s · 吹向 {row['bearing']}°"
     elif action == "delay":
         detail = f"延后 {row['delta']} 秒"
@@ -65,7 +67,7 @@ class Monitor:
         self._archive = {}
         self._previous, self._ranks = {}, {}
         self._lost, self._due, self._routes = {}, {}, {}
-        self._carry, self._serial = 0.0, 0
+        self._carry, self._serial, self._arrival_seed = 0.0, 0, 17
         self._scene = "gust"
         self._auto_pilot, self._arrivals = True, False
         self._observe()
@@ -83,7 +85,7 @@ class Monitor:
             self.world.apply(**event)
         if self._arrivals and self.world.clock.seconds and self.world.clock.seconds % 45 == 0:
             if len(self.world.fleet.active) < 10:
-                spawn(self, "camera")
+                sample_free_field(self)
         pilot_step(self)
         trails = {}
         for name, flight in self.world.fleet.active.items():
@@ -100,8 +102,11 @@ class Monitor:
             for key in list(values):
                 if key not in trails:
                     values.pop(key)
+        for key in list(self._due):
+            if key not in trails:
+                self._due.pop(key)
         for name in list(self._labels):
-            if name.startswith("T") and name not in self.world.fleet.active:
+            if name not in self._initial_labels and name not in self.world.fleet.active:
                 self._labels.pop(name)
         self._cache = None
 
@@ -153,6 +158,10 @@ class Monitor:
             if key not in self._reports or self._reports[key][1] == "仅记录，列车不变":
                 result["actions"].append("rail")
             assess(target, flight, source.rail.track, trains, frame["wind"], now, result["due"])
+            if flight.recovery:
+                label = "已落地 · 待回收" if flight.recovery.mode == "forced_landed" else "低电补给中"
+                result.update(status=label, advice=f"{label}，剩余 {target['remainingSec']} 秒。", due=None,
+                              actions=[a for a in result["actions"] if a in ("report", "rail")])
             if key in self._previous:
                 target["previousPrediction"] = self._previous[key]
             if not review:
@@ -170,6 +179,8 @@ class Monitor:
                     target.get("mode"), target["phase"]),
                 "mode": target.get("mode", "working"), "battery": target["battery"] if known else None,
                 "payload": target["payload"] if known else None}
+            if flight.recovery:
+                target["lastObservation"]["jobLabel"] = result["status"]
             if result["route"] == "divert":
                 target["lastObservation"]["jobLabel"] = target["lastObservation"]["jobLabel"].replace("返航", "转离")
             conflict = prediction["trainConflict"]
@@ -177,11 +188,20 @@ class Monitor:
                                                  if conflict else "60 秒内未预计交叠")
         if by_id:
             raise RuntimeError("预测含未在场架次")
+        # 用当前登记架次回填计划摘要，临时未登记目标即使落在同一地块也不占用计划。
+        linked = {t["fieldCode"]: t for t in frame["targets"] if t["registered"]}
+        for row in frame["plans"]:
+            active = linked.get(row["fieldCode"])
+            row["linkedTargetId"] = active["id"] if active else None
+            if active:
+                active.update(planCode=row["shortCode"], pilotName=row["pilotName"])
+            elif row["status"] == "作业中":
+                row["status"] = "已结束"
         frame["targets"].sort(key=priority)
         frame.update(paused=source.clock.paused, speedMultiplier=source.clock.multiplier,
                      scenarioKey=self._scene, autoPilotResponse=self._auto_pilot,
                      autoArrivals=self._arrivals, reviewMode=review, lastEventId=source.snapshot()["lastEventId"])
-        frame.update(source="python", sessionId=self._session, sourceSec=now, revision=self._revision,
+        frame.update(monitorVersion=2, source="python", sessionId=self._session, sourceSec=now, revision=self._revision,
                      events=[_event(e) for e in reversed(self.world.events_after()[-20:])])
         return frame
 
@@ -247,7 +267,7 @@ class Monitor:
             key = (id, flightId)
             record = flight.response.display() if flight.response else {"stage": "idle"}
             allowed = available(flight.registered, record, key in self._reports)
-            if key in self._lost:
+            if key in self._lost or flight.recovery:
                 allowed = [a for a in allowed if a == "report"]
             if key not in self._reports or self._reports[key][1] == "仅记录，列车不变":
                 allowed.append("rail")
@@ -318,12 +338,16 @@ class Monitor:
             elif action == "spawn":
                 if len(self.world.fleet.active) >= 10:
                     raise ValueError("本轮已达 10 架，请等待目标退出或切换场景")
-                name = spawn(self, params["category"], params["coord"])
+                name = spawn(self, params["category"], params["coord"], params.get("intent", "toward_rail"))
                 flight = self.world.fleet.active[name]
                 self._trails[name, flight.flight_id] = deque([xy_to_ll(flight.state.position)], maxlen=120)
             else:
                 raise ValueError("未知演练操作")
-            return self._result(True)
+            result = self._result(True)
+            # 仅在发起投放的那个窗口选中新架次，不改变其他观察窗口。
+            if action == "spawn":
+                result["spawnedId"] = name
+            return result
 
     def review(self, session: str, second: int):
         """读取历史副本，时间轴不带动真实演练，也不允许通过历史帧提交操作。"""

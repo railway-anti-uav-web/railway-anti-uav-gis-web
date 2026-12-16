@@ -2,11 +2,8 @@
 
 from collections import deque
 from copy import copy, deepcopy
-from dataclasses import replace
 from math import floor
 
-from model_library.spatial import ll_to_xy, xy_to_ll
-from model_library.common import Vec2
 from .comparison import destination
 
 
@@ -24,11 +21,14 @@ def freeze(service):
     state._previous = service._previous.copy()
     state.world = world = copy(service.world)
     world.clock = copy(world.clock)
+    # 计划状态随风变化，历史帧须保存当秒台账。
+    world.plans = deepcopy(world.plans)
     world._events = deque(world._events)
     world._history = deque()
     world.rail = copy(world.rail)
     world.rail.runs = deepcopy(world.rail.runs)
     world.fleet = copy(world.fleet)
+    world.fleet.drift_limits = world.fleet.drift_limits.copy()
     world.fleet.active = world.fleet.active.copy()
     return state
 
@@ -68,30 +68,3 @@ def change_route(service, key, flight, action):
                         **destination(flight, service._labels[name], action))
     service._due.pop(key, None)
     service._routes[key] = action
-
-
-def spawn(service, category, coord=None):
-    """投放独立模拟样本，按机型复用本地演练作业模板。只在演练走廊的地图视窗内允许投放。"""
-    ident = {"camera": "C", "cargo": "D", "sprayer": "A"}[category]
-    original = service._templates[ident]
-    work = original["work"]
-    profile = dict(service._labels[ident])
-    if coord is not None:
-        origin = ll_to_xy(coord)
-        if abs(origin.x) > 15000 or abs(origin.y) > 15000:
-            raise ValueError("请在演练走廊内选择投放位置")
-        delta = Vec2(origin.x - work.origin.x, origin.y - work.origin.y)
-
-        def shift(point):
-            """将机型的示例作业航点整体平移至点击位置。"""
-            return Vec2(point.x + delta.x, point.y + delta.y)
-
-        work = replace(work, home=origin, points=tuple(shift(p) for p in work.points))
-        profile.update(fieldCode="临时演练", fieldName="模拟作业区", fieldCoords=[],
-                       guideTargetLL=xy_to_ll(shift(ll_to_xy(profile["guideTargetLL"]))))
-    service._serial += 1
-    name = "T" + str(service._serial)
-    profile["title"] = "临时" + {"camera": "旅拍", "sprayer": "植保", "cargo": "吊运"}[category]
-    service._labels[name] = profile
-    service.world.apply("join", id=name, work=work, registered=False)
-    return name

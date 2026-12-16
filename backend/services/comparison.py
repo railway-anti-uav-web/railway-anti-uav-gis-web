@@ -40,6 +40,8 @@ def assess(target: dict, flight, track, trains, wind: dict, now: int, due: dict 
     if target.get("signalLost"):
         result.update(advice="模拟观测中断，位置停在最后一次观测，恢复后再核验。", status="信号中断")
         return
+    if flight.recovery:
+        return
     if not target["registered"]:
         reasons.append("无模拟飞手联系人，不能生成联系回执。")
         return

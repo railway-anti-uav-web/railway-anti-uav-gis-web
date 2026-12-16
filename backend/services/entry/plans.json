@@ -1,0 +1,52 @@
+[
+  {
+    "planId": "P-20261212-01",
+    "shortCode": "#P-01",
+    "fieldCode": "3-42",
+    "status": "作业中",
+    "timeWindow": "08:00–10:30",
+    "windLimit": 7,
+    "pilotName": "老李",
+    "target": "A"
+  },
+  {
+    "planId": "P-20261212-02",
+    "shortCode": "#P-02",
+    "fieldCode": "2-43",
+    "status": "作业中",
+    "timeWindow": "08:00–09:30",
+    "windLimit": 6,
+    "pilotName": "老张",
+    "target": "B"
+  },
+  {
+    "planId": "P-20261212-03",
+    "shortCode": "#P-03",
+    "fieldCode": "林-01",
+    "status": "作业中",
+    "timeWindow": "08:10–11:00",
+    "windLimit": 8,
+    "pilotName": "周师傅",
+    "target": "D"
+  },
+  {
+    "planId": "P-20261212-04",
+    "shortCode": "#P-04",
+    "fieldCode": "2-31",
+    "status": "待飞 · 强风预警",
+    "timeWindow": "08:40–10:10",
+    "windLimit": 6,
+    "pilotName": "李强",
+    "target": "E"
+  },
+  {
+    "planId": "P-20261212-05",
+    "shortCode": "#P-05",
+    "fieldCode": "3-23",
+    "status": "已改期",
+    "timeWindow": "16:00–17:30",
+    "windLimit": 6,
+    "pilotName": "王建国",
+    "target": "F"
+  }
+]

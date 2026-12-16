@@ -15,10 +15,12 @@ from .engine_routes import Scenario, prepare
 router = APIRouter(prefix="/monitor")
 
 
-def build_monitor(*, timer=monotonic) -> Monitor:
+def build_monitor(*, timer=monotonic, scripted=False) -> Monitor:
     """从仓库内的演练初值建立独立世界，网页配置和离线底图不参与模型计算。"""
     path = Path(__file__).resolve().parents[1] / "services" / "monitor_scene.json"
     scene = json.loads(path.read_text(encoding="utf8"))
+    roster = json.loads((path.parent / "entry" / "plans.json").read_text(encoding="utf8"))
+
     def create(key):
         """用同一套线路和原版飞机初值建立不同的模拟场景。"""
         spec = dict(scene["scenario"])
@@ -27,7 +29,24 @@ def build_monitor(*, timer=monotonic) -> Monitor:
             spec["wind"] = {"speed": speed, "bearing": bearing}
             ids = {"normal": "ABD", "busy": "ABCDEF", "clean": ""}[key]
             spec["events"] = [e for e in spec["events"] + scene["extra"] if e.get("id") in list(ids)]
-        return prepare(Scenario.model_validate(spec), event_limit=80)
+        # 30、40 秒换风和 68 秒延迟仅供固定回归样例。交互页面只接受用户操作和显式勾选的自动事件。
+        if not scripted:
+            spec["events"] = [e for e in spec["events"] if e["action"] == "join"]
+        active = {scene["labels"][e["id"]]["fieldCode"] for e in spec["events"] if e["action"] == "join"}
+        spec["plans"] = []
+        for row in roster:
+            status = "作业中" if row["fieldCode"] in active else "已改期" if row["status"] == "已改期" else "待飞"
+            spec["plans"].append({**{k: row[k] for k in ("planId", "fieldCode", "timeWindow", "windLimit")},
+                                  "status": status})
+        world, events = prepare(Scenario.model_validate(spec), event_limit=80)
+        # 仅监测演练启用普通作业回收，离线模型校验保留原来的显式事件输入。
+        if not scripted:
+            world.fleet.recovery_sections = world.rail.track.exposed_sections
+            world.fleet.drift_limits = {"B": 235, "C": 620}
+        for plan, seed in zip(world.plans.rows, roster, strict=True):
+            plan.update(shortCode=seed["shortCode"], pilotName=seed["pilotName"], target=seed["target"])
+        world.plans.refresh_wind(world.speed)
+        return world, events
 
     world, events = create("gust")
     return Monitor(world, events, scene["labels"], timer=timer, factory=create)
@@ -91,6 +110,7 @@ class Control(Version):
     speed: float | None = Field(default=None, ge=0, le=18)
     bearing: float | None = Field(default=None, ge=0, le=360)
     category: Literal["camera", "sprayer", "cargo"] | None = None
+    intent: Literal["toward_rail", "field_work"] | None = None
     coord: list[float] | None = Field(default=None, min_length=2, max_length=2)
 
     @model_validator(mode="after")

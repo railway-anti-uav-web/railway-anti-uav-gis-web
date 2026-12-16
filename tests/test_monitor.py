@@ -21,7 +21,7 @@ class SharedMonitor(unittest.TestCase):
         spec = json.loads(path.read_text(encoding="utf8"))["scenario"]
         seconds = [0, 29, 30, 31, 40, 68, 90, 91]
         reference = run(Scenario.model_validate({**spec, "seconds": 91, "forecastAt": seconds}))
-        monitor = build_monitor(timer=lambda: sec)
+        monitor = build_monitor(timer=lambda: sec, scripted=True)
         for sec, forecast in zip(seconds, reference["forecasts"], strict=True):
             frame = monitor.snapshot()
             ref = reference["frames"][sec]

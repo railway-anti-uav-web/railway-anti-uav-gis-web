@@ -26,7 +26,7 @@ class Responses(unittest.TestCase):
     def setUp(self):
         """每个测试使用独立时钟，从零秒开始。"""
         self.sec = 0
-        self.monitor = build_monitor(timer=lambda: self.sec)
+        self.monitor = build_monitor(timer=lambda: self.sec, scripted=True)
         self.first = self.monitor.snapshot()
 
     def at(self, sec):
@@ -75,7 +75,7 @@ class Responses(unittest.TestCase):
                                       action="pilot", enabled=False)
         self.monitor.respond(**command(manual, "notice"))
         result = self.at(20)
-        control = build_monitor(timer=lambda: self.sec)
+        control = build_monitor(timer=lambda: self.sec, scripted=True)
         control.snapshot()
         self.sec = 40
         ref = control.snapshot()
