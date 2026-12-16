@@ -414,11 +414,15 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
       const data = await res.json();
       if (mySeq !== reqSeq) return;
       if (!res.ok) throw new Error(data.detail || "推演计算失败");
-      if (quickOnly && analysis && !analysis.quickOnly) {
-        // 快速预览仅实时刷新画布曲线，保留上一轮四卡片直到点击「开始推演」重算
-        analysis = { ...analysis, quickOnly: true, effectiveParams: data.effectiveParams, simA: data.simA, simB: data.simB, methodCurves: data.methodCurves };
-        setStatus("参数已改 · 点「开始推演」更新20次统计", false);
+      if (quickOnly) {
+        // 快速预览在 20ms 内先绘出中间地图与 60s 曲线；若有上一轮四卡片则保留至点击「开始推演」重算
+        analysis = analysis && !analysis.quickOnly
+          ? { ...analysis, quickOnly: true, effectiveParams: data.effectiveParams, simA: data.simA, simB: data.simB, methodCurves: data.methodCurves }
+          : data;
+        if (!selectedMethod) selectedMethod = data.selectedMethod;
+        setStatus(analysis.cards ? "参数已改 · 点「开始推演」更新20次统计" : "已绘基准轨迹 · 正在计算20次统计…", !analysis.cards);
         renderCenterStage();
+        if (!analysis.cards) el("sbFlightCards").innerHTML = `<div class="panel-card"><div class="muted-hint">基准轨迹已就绪，正在后台完成 20 次扰动推演、五因素敏感性归因与多方案效果评估……</div></div>`;
       } else {
         analysis = data;
         selectedMethod = data.selectedMethod;
@@ -450,6 +454,7 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
       selectedMethod = null;
       analysis = null;
       renderLeftPanel();
+      await runAnalyze(true);
       await runAnalyze(false);
     } catch (err) {
       setStatus(err.message || "当前无可复制的在飞目标", false);
@@ -480,6 +485,7 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
       selectedMethod = null;
       analysis = null;
       renderAll();
+      await runAnalyze(true);
       // 并发请求当前风况 20 次推演与该田块的网格长期画像
       const profPromise = fetch(`/api/v1/sandbox/field-profile/${encodeURIComponent(fieldCode)}`)
         .then(r => (r.ok ? r.json() : null))
