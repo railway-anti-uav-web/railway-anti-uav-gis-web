@@ -2,7 +2,8 @@
 window.createMonitorReader = function createMonitorReader() {
   const el = id => document.getElementById(id);
   const all = selector => [...document.querySelectorAll(selector)];
-  const controls = "#externalDrawer button, #externalDrawer input, #externalDrawer select, .speed-btn, #topWindChip";
+  // 抽屉折叠开关 (#btnToggleDrawer) 与顶栏风场徽章 (#topWindChip) 始终允许展开/收起，仅在回看或断线时禁用内部操作控件
+  const controls = "#drawerBody button, #drawerBody input, #drawerBody select, .drawer-quick-actions button, .speed-btn";
   let live, view, chosen, comparison, redraw, timer, watchdog, request, historyRequest;
   let stopped = false, offline = true, sending = false, generation = 0, progress = 0;
   const pending = [];
@@ -22,7 +23,7 @@ window.createMonitorReader = function createMonitorReader() {
     const pilotAct = ["turn","divert"].includes(t?.prediction.cooperative?.action)
       ? t.prediction.cooperative.action : (t?.response.contact?.requestedRoute || t?.response.comparison || "divert");
     el("btnSimPilotTurn").textContent = pilotAct==="turn" ? "模拟执行返航" : "模拟执行转离";
-    for (const node of all("#pilotOptions button, #cmPreviewList [data-exec-cm]")) node.disabled = locked || sending;
+    for (const node of all("#pilotOptions button, #deviceCmList [data-exec-cm], #cmPreviewList [data-exec-cm]")) node.disabled = locked || sending;
     el("btnToggleSignal").textContent = t?.signalLost ? "恢复选中机信号" : "中断选中机信号";
   }
 
@@ -66,7 +67,7 @@ window.createMonitorReader = function createMonitorReader() {
       const action = e.target.closest("[data-pilot-event]")?.dataset.pilotEvent;
       if (action) respond(action);
     };
-    el("cmPreviewList").onclick = e => {
+    const onPickCompare = e => {
       if (e.target.closest("[data-exec-cm]")) return;
       const action = e.target.closest("[data-compare]")?.dataset.compare;
       if (action && selected()) {
@@ -75,6 +76,8 @@ window.createMonitorReader = function createMonitorReader() {
         show(view);
       }
     };
+    el("cmPreviewList").onclick = onPickCompare;
+    el("deviceCmList").onclick = onPickCompare;
     document.body.classList.add("python-monitor");
     document.querySelector('input[name="baseTileMode"][value="online"]').checked = true;
     for (const id of ["clockDisplay","topWindText","navAirborneCount","hudAirborneCount","hudAlertCount",
@@ -254,12 +257,74 @@ window.createMonitorReader = function createMonitorReader() {
       const tag = target.previousPrediction.lockedForAction ? "执行前原预测" : "变更前";
       old.lastChild.textContent = tag+" · "+(view.worldSec-target.previousPrediction.computedAtSec)+" 秒前";
     }
-    // 同时展示飞手路线对照、一至三级柔性驱离手段预演与人工接管按钮，以及通报班次影响。
-    const preview = r.railPreview;
+    // 首屏直出《一至三级柔性驱离手段》列表（无需展开折叠项即可预览 60s 轨迹和下发执行）；折叠区保留原有飞手路线备选与通报说明。
+    const deviceBox = el("deviceCmBox");
+    const deviceList = el("deviceCmList");
     const cms = target.countermeasures || [];
-    el("comparisonDetail").hidden = !alt && !preview && !cms.length;
-    el("comparisonDetail").querySelector("summary").textContent =
-      cms.length ? "一至三级柔性驱离预演与备选方案" : "查看备选方案";
+    if (view.monitorVersion < 4) {
+      deviceBox.hidden = false;
+      deviceList.innerHTML = `<div class="muted-hint" style="color:#f5c84c;padding:6px;">当前连接的 Python 后端仍是旧进程（版本 v${view.monitorVersion||1}），请关闭旧窗口并重新双击「启动模型后端.bat」后刷新页面。</div>`;
+    } else {
+      deviceBox.hidden = target.signalLost || !cms.length;
+      const cmNodes = cms.map(m => {
+        const row = document.createElement("div");
+        const isAct = d.activeMethodKey === m.key && d.clearedSec == null;
+        const isPrev = alt?.action === m.key;
+        row.className = `cm-row ${m.recommended ? "is-recommended" : ""} ${isAct ? "is-active-cm" : ""} ${isPrev ? "is-previewing" : ""}`.trim();
+        if (m.available && m.pathLL) row.dataset.compare = m.key;
+        const tag = document.createElement("span");
+        tag.className = "cm-tier-tag";
+        tag.textContent = m.tierTag;
+        const main = document.createElement("div");
+        main.className = "cm-main-col";
+        const nm = document.createElement("span");
+        nm.className = "cm-name";
+        nm.textContent = m.name + (m.stationName ? `（${m.stationName} ${Math.round(m.stationDist)}m）` : "");
+        const sm = document.createElement("span");
+        sm.className = "cm-summary";
+        sm.textContent = m.summaryText;
+        main.append(nm, sm);
+        const ctrlWrap = document.createElement("div");
+        if (view.reviewMode) {
+          const sp = document.createElement("span");
+          sp.className = "cm-unavail";
+          sp.textContent = m.recommended ? "★推荐" : m.feasible ? "可行" : "受限";
+          ctrlWrap.append(sp);
+        } else if (isAct) {
+          const sp = document.createElement("span");
+          sp.className = "cm-unavail";
+          sp.style.color = "#69d8ff";
+          sp.textContent = d.landedSec != null ? "已降落" : "波束中";
+          ctrlWrap.append(sp);
+        } else if (m.available && m.key === "sms_voice" && r.actions.includes("notice") && d.landedSec == null) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "cm-act-btn" + (m.recommended ? " is-rec" : "");
+          btn.dataset.execCm = "sms_voice";
+          btn.textContent = m.recommended ? "★ 劝离" : "劝离";
+          ctrlWrap.append(btn);
+        } else if (m.available && m.key !== "sms_voice" && d.landedSec == null) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "cm-act-btn" + (m.recommended ? " is-rec" : "");
+          btn.dataset.execCm = m.key;
+          btn.textContent = m.recommended ? "★ 推荐" : m.feasible ? "执行" : "试执行";
+          ctrlWrap.append(btn);
+        } else {
+          const sp = document.createElement("span");
+          sp.className = "cm-unavail";
+          sp.textContent = m.available ? "已提醒" : "受限";
+          ctrlWrap.append(sp);
+        }
+        row.append(tag, main, ctrlWrap);
+        return row;
+      });
+      if (deviceList.innerHTML !== cmNodes.map(n => n.outerHTML).join("")) deviceList.replaceChildren(...cmNodes);
+    }
+
+    const preview = r.railPreview;
+    el("comparisonDetail").hidden = !r.alternatives.length && !preview;
+    el("comparisonDetail").querySelector("summary").textContent = "查看备选方案";
     const report = document.querySelector('[data-pilot-event="report"]');
     report.className="btn-chip";
     report.style.order="";
@@ -273,53 +338,6 @@ window.createMonitorReader = function createMonitorReader() {
       button.textContent = item.label+" · "+item.delay+" s 后响应 · 最近 "+item.minDist+" m · "+when+(item.trainConflict?" · 列车交叠":"");
       return button;
     });
-    for (const m of cms) {
-      if (m.key === "sms_voice" && r.alternatives.length) continue;
-      const row = document.createElement("div");
-      const isAct = d.activeMethodKey === m.key && d.clearedSec == null;
-      const isPrev = alt?.action === m.key;
-      row.className = `cm-row ${m.recommended ? "is-recommended" : ""} ${isAct ? "is-active-cm" : ""} ${isPrev ? "is-previewing" : ""}`.trim();
-      if (m.available && m.pathLL) row.dataset.compare = m.key;
-      const tag = document.createElement("span");
-      tag.className = "cm-tier-tag";
-      tag.textContent = m.tierTag;
-      const main = document.createElement("div");
-      main.className = "cm-main-col";
-      const nm = document.createElement("span");
-      nm.className = "cm-name";
-      nm.textContent = m.name + (m.stationName ? `（${m.stationName} ${Math.round(m.stationDist)}m）` : "");
-      const sm = document.createElement("span");
-      sm.className = "cm-summary";
-      sm.textContent = m.summaryText;
-      main.append(nm, sm);
-      const ctrlWrap = document.createElement("div");
-      if (view.reviewMode) {
-        const sp = document.createElement("span");
-        sp.className = "cm-unavail";
-        sp.textContent = m.recommended ? "★推荐" : m.feasible ? "可行" : "受限";
-        ctrlWrap.append(sp);
-      } else if (isAct) {
-        const sp = document.createElement("span");
-        sp.className = "cm-unavail";
-        sp.style.color = "#69d8ff";
-        sp.textContent = d.landedSec != null ? "已降落" : "波束中";
-        ctrlWrap.append(sp);
-      } else if (m.available && m.key !== "sms_voice" && d.landedSec == null) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "cm-act-btn" + (m.recommended ? " is-rec" : "");
-        btn.dataset.execCm = m.key;
-        btn.textContent = m.recommended ? "★ 推荐" : m.feasible ? "执行" : "试执行";
-        ctrlWrap.append(btn);
-      } else {
-        const sp = document.createElement("span");
-        sp.className = "cm-unavail";
-        sp.textContent = m.available ? "上方提醒" : "受限";
-        ctrlWrap.append(sp);
-      }
-      row.append(tag, main, ctrlWrap);
-      lines.push(row);
-    }
     if (preview) {
       const text = document.createElement("div");
       text.className = "metric-sub";

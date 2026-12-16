@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>铁路低空安全监测与预测系统 · 三河站—大杨家坳段</title>
   <link rel="stylesheet" href="./vendor/leaflet.css" />
-  <link rel="stylesheet" href="./css/style.css" />
+  <link rel="stylesheet" href="./css/style.css?v=20261216d" />
 </head>
 <body>
   <div class="app-shell">
@@ -351,6 +351,14 @@
             <button type="button" class="btn-warn" data-pilot-event="report">仅记录通报</button>
           </div>
           <div id="pilotMessage" class="metric-sub" role="status" hidden></div>
+          <!-- 一至三级柔性驱离手段首屏直出区（无需展开折叠项即可查看射程、预演轨迹与一键执行） -->
+          <div class="device-cm-box" id="deviceCmBox" hidden>
+            <div class="device-cm-head">
+              <strong>一至三级柔性驱离手段</strong>
+              <span class="muted-hint" id="deviceCmHint">点行预览 60s 轨迹 · 右侧执行</span>
+            </div>
+            <div class="cm-preview-list" id="deviceCmList"></div>
+          </div>
           <div class="verify-stepper" id="verifyStepper">
             <div class="v-step" data-vstep="notice">1. 手段下发</div>
             <div class="v-step" data-vstep="ack">2. 锁定/回执</div>
@@ -638,14 +646,14 @@
   <script src="./vendor/leaflet.js"></script>
   <!-- 本机有离线瓦片时加载索引，克隆后可直接使用参考图。 -->
   <script src="./offline_map/catalog.js" onerror="window.RAILWAY_TDT_OFFLINE = null"></script>
-  <script src="./js/exercise_core.js"></script>
-  <script src="./js/physics_engine.js"></script>
-  <script src="./js/geo_data.js"></script>
-  <script src="./js/candidate_fields_data.js"></script>
-  <script src="./js/realtime_world.js"></script>
-  <script src="./js/map_view.js"></script>
-  <script src="./js/closeup_view.js"></script>
-  <script src="./js/monitor_reader.js"></script>
-  <script src="./js/app_controller.js"></script>
+  <script src="./js/exercise_core.js?v=20261216d"></script>
+  <script src="./js/physics_engine.js?v=20261216d"></script>
+  <script src="./js/geo_data.js?v=20261216d"></script>
+  <script src="./js/candidate_fields_data.js?v=20261216d"></script>
+  <script src="./js/realtime_world.js?v=20261216d"></script>
+  <script src="./js/map_view.js?v=20261216d"></script>
+  <script src="./js/closeup_view.js?v=20261216d"></script>
+  <script src="./js/monitor_reader.js?v=20261216d"></script>
+  <script src="./js/app_controller.js?v=20261216d"></script>
 </body>
 </html>

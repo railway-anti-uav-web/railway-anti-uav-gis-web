@@ -230,21 +230,45 @@
   };
   const inputWindSpeed = document.getElementById("inputWindSpeed");
   const inputWindBearing = document.getElementById("inputWindBearing");
+  let isDraggingWind = false;
+  let windEditHoldUntil = 0;
+  let windInputTimer = null;
 
   function pushWindFromSliders() {
+    clearTimeout(windInputTimer);
+    windEditHoldUntil = performance.now() + 1200;
     world.setWind({
       speed: Number(inputWindSpeed.value),
       bearing: Number(inputWindBearing.value),
       source: "外部气象风场实时变更"
     });
   }
-  inputWindSpeed.addEventListener("change", pushWindFromSliders);
-  inputWindBearing.addEventListener("change", pushWindFromSliders);
+  for (const el of [inputWindSpeed, inputWindBearing]) {
+    el.addEventListener("pointerdown", () => {
+      isDraggingWind = true;
+    });
+    el.addEventListener("change", () => {
+      isDraggingWind = false;
+      pushWindFromSliders();
+    });
+  }
+  window.addEventListener("pointerup", () => {
+    if (isDraggingWind) {
+      isDraggingWind = false;
+      windEditHoldUntil = performance.now() + 1200;
+    }
+  });
   inputWindSpeed.addEventListener("input", () => {
+    windEditHoldUntil = performance.now() + 1200;
     document.getElementById("valWindSpeed").textContent = `${Number(inputWindSpeed.value).toFixed(1)} m/s`;
+    clearTimeout(windInputTimer);
+    windInputTimer = setTimeout(pushWindFromSliders, 120);
   });
   inputWindBearing.addEventListener("input", () => {
+    windEditHoldUntil = performance.now() + 1200;
     document.getElementById("valWindBearing").textContent = `${inputWindBearing.value}°`;
+    clearTimeout(windInputTimer);
+    windInputTimer = setTimeout(pushWindFromSliders, 120);
   });
 
   document.querySelectorAll("[data-wind-preset]").forEach(btn => {
@@ -358,16 +382,18 @@
     world.selectTarget(row.getAttribute("data-select-target"));
   });
 
-  // 右侧分级驱离手段预演列表：支持人工一键点选任意可用手段接管执行
-  delegatePress("cmPreviewList", "[data-exec-cm]", btn => {
-    const frame = world.getViewFrame();
-    if (frame.reviewMode) return;
-    const methodKey = btn.getAttribute("data-exec-cm");
-    const tid = frame.selectedTargetId;
-    if (tid && methodKey) {
-      world.executeCountermeasure(tid, methodKey, { manualTakeover: true });
-    }
-  });
+  // 右侧分级驱离手段预演列表（首屏直出区与折叠备选区共用）：支持人工一键点选任意可用手段接管执行
+  for (const listId of ["cmPreviewList", "deviceCmList"]) {
+    delegatePress(listId, "[data-exec-cm]", btn => {
+      const frame = world.getViewFrame();
+      if (frame.reviewMode) return;
+      const methodKey = btn.getAttribute("data-exec-cm");
+      const tid = frame.selectedTargetId;
+      if (tid && methodKey) {
+        world.executeCountermeasure(tid, methodKey, { manualTakeover: true });
+      }
+    });
+  }
 
   // 右下事件流：点击事件回看当时快照（后台实时世界继续运行；后端模式支持按事件修订号精准回看同秒多步）
   delegatePress("monitorEventList", "[data-seek-sec]", item => {
@@ -502,11 +528,12 @@
       `${scenarioTitle(frame.scenarioKey)} · ${frame.wind.speed.toFixed(1)} m/s · ${frame.wind.bearingText}`;
     document.getElementById("drawerWindReadout").textContent =
       `${frame.wind.speed.toFixed(1)} m/s · ${frame.wind.bearingText}`;
-    if (document.activeElement !== inputWindSpeed) {
+    const holdWind = isDraggingWind || performance.now() < windEditHoldUntil;
+    if (!holdWind && document.activeElement !== inputWindSpeed) {
       inputWindSpeed.value = String(frame.wind.speed);
       document.getElementById("valWindSpeed").textContent = `${frame.wind.speed.toFixed(1)} m/s`;
     }
-    if (document.activeElement !== inputWindBearing) {
+    if (!holdWind && document.activeElement !== inputWindBearing) {
       inputWindBearing.value = String(frame.wind.bearing);
       document.getElementById("valWindBearing").textContent = `${frame.wind.bearing}°`;
     }
@@ -714,38 +741,29 @@
       risk.reasons.map(r => `<li>${r}</li>`).join("")
     );
 
-    // 渲染一至三级柔性驱离手段预演结果表（常态无风险目标且未在处置中时折叠隐藏，保持界面清爽）
-    const cmListEl = document.getElementById("cmPreviewList");
+    // 首屏直接展示一至三级全部 7 类柔性驱离手段（含射程约束、60s 预演结果与人工接管按钮，无需点击展开折叠菜单）
+    const deviceBoxEl = document.getElementById("deviceCmBox");
+    const deviceListEl = document.getElementById("deviceCmList");
     const cms = pred.countermeasures || [];
-    const showCmTable = risk.rank >= 2 || (target.disposition.stage !== "idle" && target.disposition.stage !== "cleared");
-    document.getElementById("comparisonDetail").hidden=!showCmTable || !cms.length;
-    document.getElementById("verifyStepper").hidden=target.disposition.stage==="idle";
-    cmListEl.hidden = !showCmTable;
-    if (showCmTable && cms.length > 0) {
-      // 精选展示最具代表性的候选手段（当前推荐 + 可用手段 + 典型受限淘汰对比项）
+    const showCmTable = !target.signalLost && cms.length > 0;
+    document.getElementById("comparisonDetail").hidden = true;
+    document.getElementById("verifyStepper").hidden = target.disposition.stage === "idle";
+    deviceBoxEl.hidden = !showCmTable;
+    if (showCmTable) {
       const activeKey = target.disposition.activeMethodKey;
-      const picked = cms.filter(
-        m =>
-          m.recommended ||
-          m.key === activeKey ||
-          m.feasible ||
-          m.key === "sms_voice" ||
-          m.key === "em_directional" ||
-          (m.key === "capture_net" && risk.rank >= 4)
-      );
-      const cmHtml = picked
-        .slice(0, 5)
+      const cmHtml = cms
         .map(m => {
+          const isRec = risk.rank >= 2 && m.recommended;
           const isAct = activeKey === m.key && target.disposition.stage !== "cleared";
-          const rowCls = `cm-row ${m.recommended ? "is-recommended" : ""} ${isAct ? "is-active-cm" : ""}`;
+          const rowCls = `cm-row ${isRec ? "is-recommended" : ""} ${isAct ? "is-active-cm" : ""}`;
           let rightCtrl = "";
           if (frame.reviewMode) {
-            rightCtrl = `<span class="cm-unavail">${m.recommended ? "★推荐" : m.feasible ? "可行" : "受限"}</span>`;
+            rightCtrl = `<span class="cm-unavail">${isRec ? "★推荐" : m.feasible ? "可行" : "受限"}</span>`;
           } else if (isAct) {
             rightCtrl = `<span class="cm-unavail" style="color:#69d8ff;">执行中</span>`;
           } else if (m.available) {
-            const btnLabel = m.recommended ? "★ 推荐" : m.feasible ? "执行" : "强行试执行";
-            rightCtrl = `<button type="button" class="cm-act-btn ${m.recommended ? "is-rec" : ""}" data-exec-cm="${m.key}">${btnLabel}</button>`;
+            const btnLabel = isRec ? "★ 推荐" : m.feasible ? "执行" : "试执行";
+            rightCtrl = `<button type="button" class="cm-act-btn ${isRec ? "is-rec" : ""}" data-exec-cm="${m.key}">${btnLabel}</button>`;
           } else {
             rightCtrl = `<span class="cm-unavail">超距/无号</span>`;
           }
@@ -761,7 +779,7 @@
           `;
         })
         .join("");
-      setHtmlIfChanged(cmListEl, cmHtml);
+      setHtmlIfChanged(deviceListEl, cmHtml);
     }
 
     document.getElementById("adviceSummaryBox").textContent = frame.reviewMode
