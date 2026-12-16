@@ -32,6 +32,8 @@ class Api(unittest.IsolatedAsyncioTestCase):
         paths = schema["paths"]
         self.assertEqual(set(paths), {"/health", "/api/v1/monitor/snapshot", "/api/v1/monitor/response",
                                       "/api/v1/monitor/control", "/api/v1/monitor/history",
+                                      "/api/v1/monitor/plans/request", "/api/v1/monitor/plans/resolve",
+                                      "/api/v1/monitor/plans/import", "/api/v1/monitor/plans/launch",
                                       "/api/v1/sandbox/fields", "/api/v1/sandbox/capture/flight",
                                       "/api/v1/sandbox/capture/field", "/api/v1/sandbox/analyze",
                                       "/api/v1/sandbox/analyze-stream",

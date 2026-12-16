@@ -5,6 +5,7 @@ from fastapi import APIRouter
 from .engine_routes import router as engine_router
 from .monitor_routes import router as monitor_router
 from .phase3 import router as phase3_router
+from .plan_routes import router as plan_router
 from .sandbox_routes import router as sandbox_router
 from .spatial_routes import router as spatial_router
 from .work_routes import router as work_router
@@ -14,5 +15,6 @@ router.include_router(phase3_router)
 router.include_router(work_router)
 router.include_router(engine_router)
 router.include_router(monitor_router)
+router.include_router(plan_router)
 router.include_router(sandbox_router)
 router.include_router(spatial_router)
