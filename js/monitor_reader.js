@@ -34,7 +34,7 @@ window.createMonitorReader = function createMonitorReader() {
 
   // 保留原版布局，替换监测页操作入口，旧文件入口完全不调用此函数。
   function configure() {
-    document.querySelector(".brand-section").textContent = "三河站—大杨家坳段 · Python 模拟演练";
+    document.querySelector(".brand-section").title = "Python 后端 · 本地演练";
     for (const node of all(".nav-tab:not([data-page=monitor]), #btnSendToSandbox")) {
       node.disabled = true;
       node.title = "该工作区请使用本地 index.html";
@@ -42,8 +42,8 @@ window.createMonitorReader = function createMonitorReader() {
     document.querySelector("#responseCard .action-btn-row").hidden = true;
     el("chkAutoEscalate").closest("label").hidden = true;
     el("selectSpawnIntent").hidden = true;
-    el("autoArrivals").parentElement.lastChild.textContent = " 临时旅拍机 · 每 45 秒模拟进场";
-    el("comparisonDetail").querySelector("summary").textContent = "对照两种飞手响应 · 点击切换曲线";
+    // 等服务端声明支持投放意图后才显示选项，旧进程不会收到不认识的字段。
+    el("forecastDetail").open = false;
     el("pilotActions").onclick = e => {
       const action = e.target.closest("[data-pilot-event]")?.dataset.pilotEvent;
       if (action) respond(action);
@@ -52,15 +52,10 @@ window.createMonitorReader = function createMonitorReader() {
       const action = e.target.closest("[data-compare]")?.dataset.compare;
       if (action && selected()) {
         comparison = {action, flightId:selected().flightId};
+        el("forecastDetail").open = true;
         show(view);
       }
     };
-    const detail = el("forecastDetail");
-    detail.open = true;
-    // 先呈现两条曲线，再列出推算依据。只移动后端页面中的现有节点。
-    const box = detail.querySelector(".trend-chart-box");
-    detail.querySelector("summary").after(box);
-    box.querySelector(".trend-chart-header > span").textContent = "60 秒距轨预测";
     document.body.classList.add("python-monitor");
     document.querySelector('input[name="baseTileMode"][value="offline"]').checked = true;
     for (const id of ["clockDisplay","topWindText","navAirborneCount","hudAirborneCount","hudAlertCount",
@@ -77,7 +72,7 @@ window.createMonitorReader = function createMonitorReader() {
     const t = active || frame.targets[0];
     if (!active && !frame.reviewMode) chosen = null;
     frame.selectedTargetId = t?.id || null;
-    frame.wind.bearingText = "吹向 " + frame.wind.bearing + "°";
+    frame.wind.bearingText = window.PhysicsEngine.formatBearingText(frame.wind.bearing);
     if (t) {
       const r = t.response;
       const key = comparison?.flightId === t.flightId ? comparison.action : r.comparison;
@@ -92,7 +87,11 @@ window.createMonitorReader = function createMonitorReader() {
     el("btnPlayPause").textContent = frame.reviewMode ? "返回实时" : frame.paused ? "继续" : "暂停";
     for (const b of all(".speed-btn")) b.classList.toggle("is-active", +b.dataset.speed === frame.speedMultiplier);
     el("chkAutoPilotResp").checked = frame.autoPilotResponse;
-    el("manualTrain").hidden = false;
+    el("selectSpawnIntent").hidden = !frame.monitorVersion;
+    el("autoArrivals").parentElement.lastChild.textContent = frame.monitorVersion
+      ? " 临时旅拍机 · 每 45 秒抽取空闲地块" : " 临时旅拍机 · 每 45 秒模拟进场";
+    el("hudPlanCount").title = (frame.plans || []).map(p=>p.fieldCode+" · "+p.status).join("\n");
+    el("manualTrain").hidden = !selected() || selected().risk.rank > 1;
   }
 
   // 接收同秒的新版本，拒绝过期帧。断联目标使用最后观测秒，预测来源仍为当前秒。
@@ -117,6 +116,10 @@ window.createMonitorReader = function createMonitorReader() {
       comparison = chosen = null;
       historyRequest?.abort();
     }
+    // 与原版一致，打开场景先选 B，手动投放后跟随新目标，自动进场不抢走用户选择。
+    const focus = frame.spawnedId || (!same && "B");
+    const pick = focus && frame.targets.find(t=>t.id===focus);
+    if (pick) chosen={id:pick.id,flightId:pick.flightId};
     live = frame;
     progress = performance.now();
     if (!same || !view?.reviewMode) show(frame);
@@ -305,7 +308,7 @@ window.createMonitorReader = function createMonitorReader() {
     setAutoPilotResponse:enabled=>control("pilot",{enabled}),
     setWind:({speed,bearing})=>control("wind",{speed,bearing}),
     loadScenario:scene=>control("scene",{scene}),
-    spawnExternalTarget:({coord,category})=>control("spawn",{coord,category}),
+    spawnExternalTarget:({coord,category,intent})=>control("spawn",{coord,category,...(live?.monitorVersion?{intent}:{})}),
     dispatchTrainNow:()=>control("dispatch"),
     delayNextTrain:()=>control("delay"),
     notifyRailDuty:()=>control("restrict"),

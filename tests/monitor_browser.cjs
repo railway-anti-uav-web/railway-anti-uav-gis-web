@@ -67,6 +67,7 @@ async function run() {
         return render(canvas,t);
       };
     });
+    await page.locator("#forecastDetail summary").click();
     for (const id of ["A","B"]) {
       await page.locator('[data-select-target="'+id+'"]').click();
       await checkFrame(page,id);
@@ -77,6 +78,11 @@ async function run() {
     // 在一场新启动的演练中进行写入检查。普通页面测试不向已有演练发送事件。
     if (process.env.MONITOR_PILOT === "1") {
       assert.ok(initial < 15, "写入检查需要新启动的演练");
+      // 手动回执测试不能与自动回执倒计时竞争，自动分支由 monitor_controls 单独覆盖。
+      await page.locator("#btnToggleDrawer").click();
+      await page.locator("#chkAutoPilotResp").uncheck();
+      await page.waitForFunction(()=>!window.__RAILWAY_WORLD__.getViewFrame().autoPilotResponse);
+      await page.locator("#btnToggleDrawer").click();
       const command = async action => {
         const [reply] = await Promise.all([
           page.waitForResponse(r => r.url().endsWith("/api/v1/monitor/response")),
@@ -102,7 +108,17 @@ async function run() {
       const turning = await command("turn");
       assert.ok(turning.disposition.turnStartSec != null && turning.disposition.clearedSec == null);
       await page.waitForFunction(t => window.__RAILWAY_WORLD__.getViewFrame().worldSec >= t+1, turning.disposition.turnStartSec);
+      // 固定原风确认回执和指令没有直接解除风险。把换风作为单独的用户输入再看实际轨迹。
+      await page.waitForFunction(()=>window.__RAILWAY_WORLD__.getViewFrame().worldSec>=30);
+      const beforeWind=await page.evaluate(()=>window.__RAILWAY_WORLD__.getViewFrame());
+      const b=beforeWind.targets.find(t=>t.id==="B");
+      assert.equal(beforeWind.wind.bearing,206);
+      assert.ok(b.disposition.clearedSec==null && b.disposition.deltaDist<0);
       await capture("返航");
+      await page.locator("#btnToggleDrawer").click();
+      await page.locator('[data-wind-preset="6.4,25"]').click();
+      await page.waitForFunction(()=>window.__RAILWAY_WORLD__.getViewFrame().wind.bearing===25);
+      await page.locator("#btnToggleDrawer").click();
       await page.waitForFunction(() => document.querySelector("#verifyStatusPill").textContent === "已解除",null,{timeout:18000});
       await checkFrame(page,"B");
       await capture("复核");
@@ -111,13 +127,13 @@ async function run() {
     if (process.env.MONITOR_SCREEN && process.env.MONITOR_PILOT !== "1") {
       await page.waitForFunction(() => window.__RAILWAY_WORLD__.getViewFrame().worldSec >= 25, null,{timeout:34000});
       await page.screenshot({path:process.env.MONITOR_SCREEN});
-      // 新启动的样例在第 30 秒切风。只在从头观看时校验这个进程的第一次切风。
+      // 未勾选模拟变风时，跨过原先写死的第 30 秒仍应维持原风。
       if (initial < 20) {
         await page.waitForFunction(() => window.__RAILWAY_WORLD__.getViewFrame().worldSec >= 30);
         await checkFrame(page, "B");
-        assert.ok((await page.locator("#topWindText").innerText()).includes("吹向 25°"));
-        await page.screenshot({path:process.env.MONITOR_SCREEN.replace(/\.png$/i,"_切风后.png")});
-        console.log("Wind change verified");
+        assert.ok((await page.locator("#topWindText").innerText()).includes("206° 西南"));
+        await page.screenshot({path:process.env.MONITOR_SCREEN.replace(/\.png$/i,"_保持风场.png")});
+        console.log("Default wind holds");
       }
     }
     mode = "offline";
