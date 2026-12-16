@@ -13,7 +13,7 @@ from model_library.trajectory import advance_route
 from .clock import Clock, STEPS_PER_SECOND
 from .fleet import Fleet, Step
 from .plans import Launch, PlanBook
-from .review import check_fleet, pilot_event, project
+from .review import check_fleet, countermeasure_event, pilot_event, project
 
 
 class World:
@@ -98,12 +98,28 @@ class World:
             self.fleet.active[name] = updated
             route = {"route": values["route"]} if action == "turn" and "route" in values else {}
             self._log(action, id=name, flightId=flight.flight_id, planId=flight.plan_id, **route)
+        elif action == "countermeasure":
+            name = values["id"]
+            flight = self.fleet.require(name, values["flightId"])
+            updated = countermeasure_event(
+                flight, values["method"], now, self.rail.track,
+                safe_point=values.get("safe_point"),
+                exit_speed=values.get("exit_speed", 4.6),
+                station=values.get("station"),
+                escalated_from=values.get("escalated_from"),
+            )
+            self.fleet.active[name] = updated
+            extra = {"escalatedFrom": values["escalated_from"]} if values.get("escalated_from") else {}
+            self._log(action, id=name, flightId=flight.flight_id, planId=flight.plan_id,
+                      method=values["method"], **extra)
         elif action == "resume":
-            # 复工重新编号，旧架次的回执不能作用于新任务。复用同一位置及原作业航点。
+            # 复工重新编号，旧架次的回执或设备驱离状态不能作用于新任务。复用同一位置及原作业航点。
             from dataclasses import replace
             name = values["id"]
             flight = self.fleet.require(name, values["flightId"])
-            if not flight.response or flight.response.cleared is None or flight.plan_id is not None:
+            pilot_cleared = bool(flight.response and flight.response.cleared is not None)
+            cm_cleared = bool(flight.countermeasure and flight.countermeasure.cleared_at is not None)
+            if not (pilot_cleared or cm_cleared) or flight.plan_id is not None:
                 raise ValueError("只能恢复已复核解除的独立演练任务")
             work = replace(flight.work, home=flight.state.position, battery=88,
                            payload=16.0 if flight.work.symbol == "sprayer" else flight.state.job.payload)
@@ -207,10 +223,13 @@ class World:
         targets = []
         for name, flight in self.fleet.active.items():
             pred = project(flight, now, self._vector, track, trains, self.fleet.step)
-            disp = flight.response.display() if flight.response else {"stage": "idle"}
+            disp = (flight.countermeasure.display() if flight.countermeasure else
+                    flight.response.display() if flight.response else {"stage": "idle"})
             section = track.exposed_names[pred["secSamples"][0]["sectionIndex"]]
+            is_controlled_landed = bool(flight.countermeasure and flight.countermeasure.mode() == "controlled_landed")
             risk = classify(pred=pred, disp=disp, registered=flight.registered,
-                            sectionName=section, isForcedLanded=bool(flight.recovery and flight.recovery.mode == "forced_landed"))
+                            sectionName=section, isControlledLanded=is_controlled_landed,
+                            isForcedLanded=bool(flight.recovery and flight.recovery.mode == "forced_landed"))
             targets.append({"id": name, "flightId": flight.flight_id, "registered": flight.registered,
                             "resourceSource": "simulation" if flight.registered else "assumed",
                             "prediction": pred, "risk": risk})

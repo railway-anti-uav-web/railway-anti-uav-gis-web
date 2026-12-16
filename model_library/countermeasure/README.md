@@ -1,6 +1,6 @@
 # 驱离手段参数库与方案效果评价
 
-[参数库 catalog.py](catalog.py) · [生效后运动 effects.py](effects.py) · [效果评价 evaluate.py](evaluate.py) · [风险模型第二版说明](../risk/risk_v2说明.md)
+[参数库 catalog.py](catalog.py) · [生效后运动 effects.py](effects.py) · [在途状态机 active.py](active.py) · [效果评价 evaluate.py](evaluate.py) · [风险模型第二版说明](../risk/risk_v2说明.md)
 
 **所有结果都是“按方案参数估算”。** 作用距离、效果类型、安全约束取自《铁路智能体训练柔性反无人机方案》第四章；生效延迟和成功比例方案里没有给出，属于演练假设（`source` 字段已注明）。拿到设备实测数据后，只改 `catalog.py` 里的数值即可，计算流程不用动。
 

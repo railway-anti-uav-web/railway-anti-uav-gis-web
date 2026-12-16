@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass, replace
 from typing import Callable
 
 from model_library.common import Motion, State, Vec2, Work
+from model_library.countermeasure import ActiveCountermeasure
 from model_library.pilot import Response
 from .recovery import Recovery, check_recovery
 from model_library.trajectory import advance_route, initial_state
@@ -22,6 +23,7 @@ class Flight:
     plan_id: str | None = None
     response: Response | None = None
     recovery: Recovery | None = None
+    countermeasure: ActiveCountermeasure | None = None
 
     def display(self, target_id: str) -> dict:
         """把内部快照转换为一架飞机在当前秒的可序列化记录，保留计算精度。"""
@@ -31,7 +33,11 @@ class Flight:
                 "phase": job.phase, "wait": job.wait, "battery": job.battery, "payload": job.payload}
         if self.plan_id is not None:
             row["planId"] = self.plan_id
-        if self.response:
+        if self.countermeasure:
+            # 设备驱离优先展示设备核销阶段与运动模式（受控缓降 / 已受控降落 / 安全悬停 / 偏离中）
+            row["disposition"] = self.countermeasure.display()
+            row["mode"] = self.countermeasure.mode()
+        elif self.response:
             row["disposition"] = self.response.display()
             row["mode"] = ("holding_safe" if self.response.holding is not None else
                            "exiting" if self.response.turn is not None else "working")
@@ -95,6 +101,22 @@ class Fleet:
                 self._serial += 1
                 self.active[name] = Flight(self._serial, work, state, flight.registered, flight.plan_id)
                 changes.append({**key, "action": "relaunch", "newFlightId": self._serial})
+                continue
+            cm = flight.countermeasure
+            if cm is not None:
+                # 推进设备驱离物理步：锁定、受控降落触地或到点悬停各触发一次状态事件，满 30 秒归档离场
+                state, updated = cm.advance(flight.work, flight.state, wind, now, flight.registered, self.step)
+                if updated.finished(now):
+                    self.leave(name, flight.flight_id)
+                    changes.append({**key, "action": "returnLanded", "method": updated.method_key})
+                else:
+                    self.active[name] = replace(flight, state=state, countermeasure=updated)
+                    if updated.locked_at != cm.locked_at:
+                        changes.append({**key, "action": "cmLocked", "method": updated.method_key})
+                    if updated.landed_at != cm.landed_at:
+                        changes.append({**key, "action": "controlledLanded", "method": updated.method_key})
+                    elif updated.holding_at != cm.holding_at:
+                        changes.append({**key, "action": "holding", "method": updated.method_key})
                 continue
             response = flight.response
             if response and response.turn is not None:
