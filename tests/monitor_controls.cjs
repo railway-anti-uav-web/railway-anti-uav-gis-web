@@ -44,13 +44,27 @@ async function run(){
     const start=(await frame()).worldSec;
     await page.locator('[data-select-target="B"]').click();
     await page.locator("#btnToggleDrawer").click();
+    assert.equal(await page.locator("#hudPlanCount").innerText(),"5 项");
+    assert.ok(await page.locator("#selectSpawnIntent").isVisible());
+    assert.equal(await page.locator("#forecastDetail").evaluate(el=>el.open),false);
+    assert.ok((await page.locator("#detailMetaLine").innerText()).includes("老张（#P-02）"));
+    assert.ok(await page.locator('input[name="baseTileMode"][value="online"]').isChecked());
+    await capture("输入抽屉");
     const busy=await click('[data-scenario="busy"]');
     assert.equal(busy.targets.length,6);
     await click('[data-scenario="clean"]');
     assert.equal((await frame()).targets.length,0);
+    await page.selectOption("#selectSpawnIntent","field_work");
     await page.locator("#btnArmMapSpawn").click();
     await page.locator(".leaflet-container").first().click({position:{x:560,y:220}});
     await page.waitForFunction(()=>window.__RAILWAY_WORLD__.getViewFrame().targets.length===1);
+    const inserted=await frame();
+    assert.equal(inserted.selectedTargetId,"E");
+    assert.equal(inserted.targets[0].intent,"field_work");
+    await page.locator("#comparisonDetail summary").click();
+    assert.ok((await page.locator("#cmPreviewList").innerText()).includes("仅记录通报"));
+    await page.locator("#comparisonDetail summary").click();
+    await capture("地块投放");
     await click('[data-scenario="gust"]');
     await page.locator('[data-select-target="B"]').click();
     await click("#btnToggleSignal");
@@ -69,7 +83,7 @@ async function run(){
     assert.ok(frozen.paused);
     await page.waitForTimeout(1100);
     assert.equal((await frame()).worldSec,frozen.worldSec);
-    // 单独锁定该时刻的风况，避免第30秒自动切风让目标先自然解除。
+    // 改变单个输入，暂停下比较同秒两种响应曲线。
     await page.locator("#btnToggleDrawer").click();
     await click('[data-wind-preset="7.2,206"]');
     await page.locator("#btnToggleDrawer").click();

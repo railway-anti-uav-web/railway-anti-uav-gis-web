@@ -28,7 +28,7 @@
 
   // 2. 初始化走廊全局 GIS 地图与左下联动 250 m 局部预测窗
   const corridorMap = window.createCorridorMap({
-    readOnly: backendMode, initialTiles: backendMode ? "offline" : "online",
+    readOnly: backendMode, initialTiles: "online",
     onSelectTarget(targetId) {
       world.selectTarget(targetId);
     },

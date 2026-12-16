@@ -5,19 +5,20 @@ window.createMonitorReader = function createMonitorReader() {
   const controls = "#externalDrawer button, #externalDrawer input, #externalDrawer select, .speed-btn, #topWindChip";
   let live, view, chosen, comparison, redraw, timer, watchdog, request, historyRequest;
   let stopped = false, offline = true, sending = false, generation = 0, progress = 0;
-  const unavailable = () => offline || sending || !live || !!view?.reviewMode;
+  const pending = [];
+  const unavailable = () => offline || !live || !!view?.reviewMode;
   const selected = () => view?.targets.find(t => t.id === view.selectedTargetId);
 
-  // 所有按钮按当前窗口实际可用的操作启用。回看、断线或请求未完成时不允许写入。
+  // 回看和断线时锁定控件。提交期间只锁定需要确认当前架次的按钮，其余输入按序处理。
   function lock() {
     const locked = unavailable();
     const t = selected(), actions = t?.response.actions || [];
     for (const node of all(controls)) node.disabled = locked;
-    for (const node of all("[data-pilot-event]")) node.disabled = locked || node.hidden;
-    el("btnPlayPause").disabled = !view?.reviewMode && locked;
-    el("btnToggleSignal").disabled = locked || !t;
-    el("btnSimPilotAck").disabled = locked || !actions.includes("ack");
-    el("btnSimPilotTurn").disabled = locked || !actions.includes("divert");
+    for (const node of all("[data-pilot-event]")) node.disabled = locked || sending || node.hidden;
+    el("btnPlayPause").disabled = !view?.reviewMode && (locked || sending);
+    el("btnToggleSignal").disabled = locked || sending || !t;
+    el("btnSimPilotAck").disabled = locked || sending || !actions.includes("ack");
+    el("btnSimPilotTurn").disabled = locked || sending || !actions.includes("divert");
     el("btnToggleSignal").textContent = t?.signalLost ? "恢复选中机信号" : "中断选中机信号";
   }
 
@@ -57,7 +58,7 @@ window.createMonitorReader = function createMonitorReader() {
       }
     };
     document.body.classList.add("python-monitor");
-    document.querySelector('input[name="baseTileMode"][value="offline"]').checked = true;
+    document.querySelector('input[name="baseTileMode"][value="online"]').checked = true;
     for (const id of ["clockDisplay","topWindText","navAirborneCount","hudAirborneCount","hudAlertCount",
        "hudPlanCount","hudTrainText","drawerSummaryText","closeupTitle","closeupRiskBadge",
        "sysRecommendTag","userViewingTag","trainTimes"]) el(id).textContent = "—";
@@ -216,6 +217,7 @@ window.createMonitorReader = function createMonitorReader() {
       const frame = await reply.json();
       if (stopped || id!==generation) return;
       if (!reply.ok) {
+        pending.length=0;
         if (!body) throw new Error("读取失败");
         message(typeof frame.detail==="string" ? frame.detail : "操作未提交，请核对当前状态");
         if (live) show(live);
@@ -224,6 +226,7 @@ window.createMonitorReader = function createMonitorReader() {
       accept(frame);
     } catch(error) {
       if (stopped || id!==generation) return;
+      pending.length=0;
       status(error.message==="版本不匹配" ? "请重启后端" : live ? "数据停止更新" : "后端未连接",true);
       if (body) message("操作结果未确认，请核对演练事件记录。");
     } finally {
@@ -231,7 +234,12 @@ window.createMonitorReader = function createMonitorReader() {
       if (!stopped && id===generation) {
         sending = false;
         lock();
-        timer = setTimeout(()=>exchange(),body?0:300);
+        const next = pending.shift();
+        if (next && next.session === live?.sessionId && !unavailable()) send("control", next.fields);
+        else {
+          pending.length=0;
+          timer = setTimeout(()=>exchange(),body?0:300);
+        }
       }
     }
   }
@@ -245,6 +253,16 @@ window.createMonitorReader = function createMonitorReader() {
   // 共用会话和版本，冲突时不自动重发。
   function send(path, fields) {
     if (unavailable()) return;
+    // 不重放回执或通报，也不把前一演练中的点击带到新场景。连续调节同一输入取最后值。
+    if (sending) {
+      if (path!=="control") return;
+      const last = pending.at(-1);
+      if (last?.fields.action === fields.action && ["weather","wind","speed","arrivals","pilot"].includes(fields.action)) {
+        last.fields=fields;
+      } else if (pending.length < 12) pending.push({session:live.sessionId,fields});
+      else message("操作较多，请等待当前输入完成。");
+      return;
+    }
     message("");
     const {sessionId,revision,sourceSec} = live;
     return exchange(path,{sessionId,revision,sourceSec,...fields});
@@ -253,7 +271,7 @@ window.createMonitorReader = function createMonitorReader() {
   // 锁定所选架次，避免重排后误操作另一架。
   function respond(action) {
     const t = selected();
-    if (!t || unavailable() || (action!=="signal" && !t.response.actions.includes(action))) return;
+    if (!t || sending || unavailable() || (action!=="signal" && !t.response.actions.includes(action))) return;
     chosen = {id:t.id,flightId:t.flightId};
     send("response",{action,...chosen});
   }
@@ -303,6 +321,7 @@ window.createMonitorReader = function createMonitorReader() {
   // 页面隐藏时释放请求和定时器。
   function disconnect() {
     stopped=true;
+    pending.length=0;
     generation++;
     clearTimeout(timer);
     clearInterval(watchdog);

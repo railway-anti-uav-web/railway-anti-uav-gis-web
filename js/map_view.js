@@ -366,8 +366,37 @@ window.createCorridorMap = function createCorridorMap(options = {}) {
   }
 
   // 核心帧渲染：每秒（或任意外部状态改变时）同步刷新列车、无人机、历史航迹与 60s 滚动预测线
+  // 只在后端两次已收到的位置之间平滑移动图标，禁止外推。切场景、回看、暂停和新架次立即对齐。
+  let priorFrame = null, animation = 0, duration = 0;
+  const movements = [];
+  function place(marker, coord, smooth) {
+    if (!duration || !smooth) return marker.setLatLng(coord);
+    const start = marker.getLatLng();
+    movements.push({marker, start, coord});
+  }
+
+  // 每次绘制只用一条动画循环。时间轴、预测与风险判断始终读取原始快照。
+  function animateMarkers(start) {
+    function draw(now) {
+      const k = Math.min(1, Math.max(0, (now-start)/duration));
+      for (const {marker,start:from,coord} of movements) {
+        marker.setLatLng([from.lat+(coord[0]-from.lat)*k,from.lng+(coord[1]-from.lng)*k]);
+      }
+      if (k < 1) animation=requestAnimationFrame(draw);
+    }
+    animation=requestAnimationFrame(draw);
+  }
+
   function renderFrame(frame) {
     if (!frame) return;
+    if (options.readOnly) {
+      cancelAnimationFrame(animation);
+      movements.length=0;
+      const gap = frame.worldSec - (priorFrame?.worldSec ?? frame.worldSec);
+      duration = !frame.paused && !frame.reviewMode && !priorFrame?.reviewMode && !priorFrame?.paused &&
+        frame.sessionId === priorFrame?.sessionId && gap>0 && gap<=5
+        ? Math.min(850, 1000*gap/frame.speedMultiplier) : 0;
+    }
 
     // 1. 同步作业地块边界
     syncActiveWorkFields(frame.targets, frame.selectedTargetId);
@@ -524,7 +553,9 @@ window.createCorridorMap = function createCorridorMap(options = {}) {
         uavMarkers.set(t.id, marker);
       } else {
         // 原地复用已有 DOM 节点更新坐标、颜色与文字，绝不每秒调用 setIcon 重建节点
-        marker.setLatLng(coord);
+        const prev = priorFrame?.targets.find(item=>item.id===t.id);
+        place(marker,coord,prev?.flightId===t.flightId && !t.signalLost && !prev?.signalLost &&
+          !["forced_landed","resupply"].includes(obsMode));
         marker.setZIndexOffset(isSel ? 950 : 750);
         const el = marker.getElement();
         if (el) {
@@ -570,7 +601,7 @@ window.createCorridorMap = function createCorridorMap(options = {}) {
         tMarker.addTo(layerGroups.trains);
         trainMarkers.set(tr.trainId, tMarker);
       } else {
-        tMarker.setLatLng(tr.coord);
+        place(tMarker,tr.coord,true);
         const el = tMarker.getElement();
         if (el) {
           const wrapEl = el.querySelector(".train-icon-wrap");
@@ -588,6 +619,10 @@ window.createCorridorMap = function createCorridorMap(options = {}) {
         layerGroups.trains.removeLayer(marker);
         trainMarkers.delete(tid);
       }
+    }
+    if (options.readOnly) {
+      priorFrame=frame;
+      if (movements.length) animateMarkers(performance.now());
     }
   }
 
