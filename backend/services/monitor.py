@@ -16,6 +16,7 @@ from model_library.risk import from_observation
 from .comparison import assess, changed_runs, priority, rail_preview
 from .countermeasures import auto_escalate_step, execute_device, preview_countermeasures
 from .entry.targets import sample_free_field, spawn, spawn_field_trial
+from .plan_service import enrich_plans_for_frame
 from .response import CONTACT_EVENTS, available, describe
 from .session import change_route, freeze, pilot_step, schedule_response
 
@@ -33,6 +34,9 @@ def _event(row: dict, event_revs: dict | None = None) -> dict:
              "countermeasure": "已下发柔性驱离", "cmLocked": "驱离波束已锁定",
              "controlledLanded": "受控降落并即时停波", "escalate": "自动逐级升级",
              "manual": "已切回单机手动接管",
+             "request": "已发飞前改期建议", "resolve": "飞手改期模拟回执",
+             "launch": "计划到点自动升空", "launchBlocked": "计划到点升空延缓",
+             "planImport": "模拟导入 UOM 作业计划", "planLaunchNow": "待飞计划模拟提前升空",
              "report": "已记录模拟值守通报", "receding": "观察到远离", "cleared": "航迹复核通过",
              "reopened": "重新复核", "holding": "返航到点", "returnLanded": "已结束返航并退出",
              "phase": "作业阶段变化", "restart": "补给后复飞", "landed": "作业结束"}.get(action, action)
@@ -45,6 +49,18 @@ def _event(row: dict, event_revs: dict | None = None) -> dict:
         detail = f"{row['speed']} m/s · 吹向 {row['bearing']}°"
     elif action == "delay":
         detail = f"延后 {row['delta']} 秒"
+    elif action == "request":
+        detail = f"计划 {row.get('planId', '')} 发出错峰建议"
+    elif action == "resolve":
+        outcome_map = {"rescheduled": f"已确认改至 {row.get('timeWindow', '')}",
+                       "declined": "飞手婉拒改期，保留原时段",
+                       "invalid": "风况变化使原建议失效",
+                       "expired": "建议窗口已过期"}
+        detail = outcome_map.get(row.get("outcome", ""), "已处理模拟回执")
+    elif action == "launch":
+        detail = f"关联计划 {row.get('planId', '')}" + ("（改期建议未回复按原时段升空）" if row.get("unanswered") else "")
+    elif action == "launchBlocked":
+        detail = row.get("reason", "目标编号冲突")
     detail = row.get("detail", detail)
     out = {**row, "sec": row["at"], "clock": f"{sec//3600%24:02d}:{sec//60%60:02d}:{sec%60:02d}",
            "targetId": name, "title": f"{name} {title}".strip(), "detail": detail}
@@ -90,6 +106,7 @@ class Monitor:
         self._contacts = {}
         self._flight_notes = {}
         self._field_note = None
+        self._plan_labels = deepcopy(getattr(world, "_plan_labels", {}))
         self._observe()
         self._stamp_events()
         self._remember()
@@ -122,6 +139,8 @@ class Monitor:
         auto_escalate_step(self, self._stations)
         trails = {}
         for name, flight in self.world.fleet.active.items():
+            if name not in self._labels and flight.plan_id and flight.plan_id in self._plan_labels:
+                self._labels[name] = deepcopy(self._plan_labels[flight.plan_id])
             key = (name, flight.flight_id)
             trail = self._trails.get(key, deque(maxlen=120))
             previous = self._previous.get(key)
@@ -253,23 +272,35 @@ class Monitor:
                 target["sandboxNote"] = deepcopy(saved_note)
         if by_id:
             raise RuntimeError("预测含未在场架次")
-        # 用当前登记架次回填计划摘要，临时未登记目标即使落在同一地块也不占用计划。
-        linked = {t["fieldCode"]: t for t in frame["targets"] if t["registered"]}
+        # 用当前登记架次回填计划摘要（优先按显式 plan_id 精确绑定，初始无 plan_id 架次按地块编号回退匹配）。
+        by_plan = {}
+        by_field = {}
+        for t in frame["targets"]:
+            if not t["registered"]:
+                continue
+            fl = source.fleet.active.get(t["id"])
+            if fl and fl.plan_id:
+                by_plan[fl.plan_id] = t
+            by_field.setdefault(t["fieldCode"], t)
         for row in frame["plans"]:
-            active = linked.get(row["fieldCode"])
+            active = by_plan.get(row["planId"]) or (by_field.get(row["fieldCode"]) if not row.get("planId") or row["planId"] in ("P-20261212-01", "P-20261212-02", "P-20261212-03") or row.get("status") == "作业中" else None)
             row["linkedTargetId"] = active["id"] if active else None
             if active:
-                active.update(planCode=row["shortCode"], pilotName=row["pilotName"])
+                active.update(planCode=row["shortCode"], pilotName=row["pilotName"],
+                              phone=row.get("phone", "138****0000"))
             elif row["status"] == "作业中":
                 row["status"] = "已结束"
+        enrich_plans_for_frame(frame["plans"], frame["clock"], frame["wind"]["speed"])
         frame["targets"].sort(key=priority)
         frame.update(paused=source.clock.paused, speedMultiplier=source.clock.multiplier,
                      scenarioKey=self._scene, autoPilotResponse=self._auto_pilot,
                      autoEscalate=self._auto_escalate,
                      autoArrivals=self._arrivals, reviewMode=review, lastEventId=source.snapshot()["lastEventId"])
-        frame.update(monitorVersion=5, pilotDelay=self._pilot_delay, source="python", sessionId=self._session, sourceSec=now, revision=self._revision,
+        all_evts = [_event(e, self._event_revs) for e in reversed(self.world.events_after())]
+        frame.update(monitorVersion=6, pilotDelay=self._pilot_delay, source="python", sessionId=self._session, sourceSec=now, revision=self._revision,
                      fieldNote=deepcopy(self._field_note),
-                     events=[_event(e, self._event_revs) for e in reversed(self.world.events_after()[-20:])])
+                     events=all_evts[:20],
+                     archiveEvents=all_evts)
         return frame
 
     def _sync(self) -> None:
@@ -326,7 +357,9 @@ class Monitor:
             self._cache = self._frame()
             self._stamp_events()
             # 若 _frame 内产生了风险变化事件，刷新列表确保事件修订号齐全
-            self._cache["events"] = [_event(e, self._event_revs) for e in reversed(self.world.events_after()[-20:])]
+            all_evts = [_event(e, self._event_revs) for e in reversed(self.world.events_after())]
+            self._cache["events"] = all_evts[:20]
+            self._cache["archiveEvents"] = all_evts
             self._remember()
         return deepcopy(self._cache)
 

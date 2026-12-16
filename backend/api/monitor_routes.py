@@ -9,7 +9,9 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from backend.engine import Launch
 from backend.services import Monitor
+from backend.services.plan_service import build_plan_work_and_label
 from .engine_routes import Scenario, prepare
 
 router = APIRouter(prefix="/monitor")
@@ -44,8 +46,27 @@ def build_monitor(*, timer=monotonic, scripted=False) -> Monitor:
             world.fleet.recovery_sections = world.rail.track.exposed_sections
             world.fleet.drift_limits = {"B": 235, "C": 620}
         for plan, seed in zip(world.plans.rows, roster, strict=True):
-            plan.update(shortCode=seed["shortCode"], pilotName=seed["pilotName"], target=seed["target"])
+            for meta_key in ("shortCode", "pilotName", "target", "fieldName", "phone",
+                             "uavModel", "symbol", "externalSource", "externalApproval"):
+                if meta_key in seed:
+                    plan[meta_key] = seed[meta_key]
         world.plans.refresh_wind(world.speed)
+        # 在交互演练模式下，将待飞与已改期计划绑定到 PlanBook 到点自动升空队列（解决 P03）
+        plan_labels = {}
+        if not scripted and world.rail.track is not None:
+            sections = world.rail.track.exposed_sections
+            for plan in world.plans.rows:
+                built = build_plan_work_and_label(
+                    plan["fieldCode"], plan.get("uavModel", "T25 农业植保机"),
+                    plan.get("symbol", "sprayer"), sections, fallback_name=plan.get("fieldName", ""),
+                )
+                if built is None:
+                    continue
+                work, lbl = built
+                plan_labels[plan["planId"]] = lbl
+                if (plan.get("status", "").startswith("待飞") or plan.get("status") == "已改期") and plan.get("target"):
+                    world.plans._waiting[plan["planId"]] = Launch(plan["planId"], plan["target"], work)
+        world._plan_labels = plan_labels
         return world, events
 
     world, events = create("gust")
