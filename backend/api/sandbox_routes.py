@@ -1,9 +1,11 @@
 """推演沙盘路由：提供在飞目标原始精度快照复制、候选田块载入、20 次扰动综合推演、田块画像及结果送回实时监测。"""
 
+import json
 from threading import Lock
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.services import SandboxService
@@ -116,6 +118,34 @@ def analyze_sandbox(data: AnalyzeInput, response: Response) -> dict:
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/analyze-stream")
+def analyze_sandbox_stream(data: AnalyzeInput) -> StreamingResponse:
+    """按 NDJSON 流式逐条输出 20 次扰动推演、五因素敏感性与全方案评估进度，前端实时绘制每条轨迹与明细。"""
+    ov = data.overrides.model_dump(exclude_none=True)
+    svc = current_sandbox()
+    try:
+        # 先同步校验快照存在性，失效时直接返回 409
+        svc._get(data.snapshotToken)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    def event_lines():
+        """把每次物理积分完成后的事件序列化为单行 JSON 并即时冲刷给浏览器。"""
+        for ev in svc.analyze_events(
+            data.snapshotToken,
+            overrides=ov,
+            selected_method=data.selectedMethod,
+            samples=data.samples,
+        ):
+            yield json.dumps(ev, ensure_ascii=False) + "\n"
+
+    return StreamingResponse(
+        event_lines(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/field-profile/{field_code}")

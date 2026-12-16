@@ -13,19 +13,23 @@ import json
 from pathlib import Path
 from statistics import median
 from threading import Lock
+import time
 
 from model_library.common import Job, State, Vec2, Work
 from model_library.countermeasure import ActiveCountermeasure, DEVICE_KEYS, METHODS, applicability, companion_delay
-from model_library.countermeasure.evaluate import evaluate_methods
+from model_library.countermeasure.catalog import ESTIMATE_LABEL
+from model_library.countermeasure.effects import EffectStep
+from model_library.countermeasure.evaluate import TARGET_RESOLVE, _cleared_sec, _resolved
 from model_library.environment import wind_vector
 from model_library.field_profile import profile_field
 from model_library.forecast import predict_60s
 from model_library.forecast.pilot_preview import predict_pilot
 from model_library.risk import classify
-from model_library.risk.ensemble import DEFAULT_SAMPLES, DEFAULT_SEED, make_samples, run_ensemble
-from model_library.risk.factors import run_factor_analysis
+from model_library.risk.ensemble import DEFAULT_SAMPLES, DEFAULT_SEED, make_samples, perturbed_inputs, run_ensemble
+from model_library.risk.factors import FACTOR_SPEC, _describe, _impact, _metrics, _variant_inputs
 from model_library.risk.risk_v2 import classify_v2, summarize_ensemble
 from model_library.spatial import build_field_work_route, distance_to_track, ll_to_xy, nearest_on_track_detailed, xy_to_ll
+from model_library.trajectory import advance_route
 
 from .countermeasures import ALL_METHOD_ORDER, TIER_TAGS, execute_device, nearest_station
 from .entry.targets import fields
@@ -364,13 +368,12 @@ class SandboxService:
             "routeTrackDist": snap.route_track_dist,
         }
 
-    def analyze(self, snapshot_token: str, *, overrides: dict | None = None,
-                selected_method: str | None = None, samples: int = DEFAULT_SAMPLES,
-                quick_only: bool = False) -> dict:
-        """执行沙盘推演：未改动参数保持原始精度，一次输出 A/B 轨迹、20 次扰动带与四张结论卡片。"""
+    def analyze_events(self, snapshot_token: str, *, overrides: dict | None = None,
+                       selected_method: str | None = None, samples: int = DEFAULT_SAMPLES):
+        """按计算推进顺序逐条产出进度与样本结果（基准20条 → 五因素敏感性 → 全手段20次评估 → 完整结论帧）。"""
+        t0 = time.perf_counter()
         snap = self._get(snapshot_token)
         ov = overrides or {}
-        # 严格只覆盖前端明确标记用户改动过的字段，其余直接取快照原始浮点值（彻底根治 P01）
         wind_spd = float(ov["windSpeed"]) if "windSpeed" in ov and ov["windSpeed"] is not None else snap.wind_speed
         wind_brg = float(ov["windBearing"]) if "windBearing" in ov and ov["windBearing"] is not None else snap.wind_bearing
         battery = float(ov["battery"]) if "battery" in ov and ov["battery"] is not None else snap.state.job.battery
@@ -392,7 +395,7 @@ class SandboxService:
         base_sec = snap.source_sec
 
         def shifted_trains(extra_shift: float = 0.0) -> list[list[dict]]:
-            """返回按设定秒数平移列车到段时刻后的未来 61 秒列车位置表（正值代表列车延后，负值代表提前）。"""
+            """返回按设定秒数平移列车到段时刻后的未来 61 秒列车位置表。"""
             total_shift = round(train_shift + extra_shift)
             return [snap.rail.trains_at(max(0, base_sec + offset - total_shift)) for offset in range(61)]
 
@@ -406,83 +409,193 @@ class SandboxService:
         station = nearest_station(state.position, snap.stations)
         station_dist = station["distMeters"] if station else None
 
-        # 1. 零扰动确定性基准预测（与实时监测 predict_60s + classify v1 完全一致）
+        # 确定性全手段 60 秒轨迹（第 0 条不干预曲线同时作为零扰动基准）
         base_pred = predict_60s(work, state, wind_vector(wind_spd, wind_brg), sections, trains_now,
                                 source_sec=base_sec)
         v1_risk = classify(pred=base_pred, disp={"stage": "idle"}, registered=snap.registered,
                            sectionName=snap.section_name)
         sim_a = _adapt_pred_for_canvas(base_pred)
-
-        # 生成全部可用处置方案在当前条件下的 60 秒确定性曲线，前端点任意方案可 0 延迟切换显示
         method_curves = _deterministic_method_curves(
             work, state, wind_spd, wind_brg, sections, trains_now, rail_slow_trains,
             source_sec=base_sec, registered=snap.registered, contactable=snap.contactable,
             station=station, safe_xy=safe_xy, exit_speed=snap.exit_desired_speed,
             pilot_delay=pilot_delay, base_cap=sim_a["cap"],
         )
+        method_keys = list(METHODS)
+        total_units = samples + len(FACTOR_SPEC) + len(method_keys)
+        done_units = 0
 
-        if quick_only:
-            chosen_key = selected_method if selected_method in method_curves else (
-                "gps_spoof" if "gps_spoof" in method_curves else "sms_voice")
-            sim_b = method_curves.get(chosen_key, sim_a)
-            return {
-                "quickOnly": True,
-                "baseline": self._serialize_baseline(snap),
-                "effectiveParams": {"windSpeed": wind_spd, "windBearing": wind_brg, "battery": battery,
-                                    "payload": payload, "trainShiftSec": train_shift, "pilotDelaySec": pilot_delay},
-                "selectedMethod": chosen_key,
-                "simA": sim_a,
-                "simB": sim_b,
-                "methodCurves": method_curves,
-                "v1Risk": v1_risk,
+        yield {
+            "type": "init",
+            "totalUnits": total_units,
+            "samples": samples,
+            "simA": sim_a,
+            "methodCurves": method_curves,
+            "effectiveParams": {
+                "windSpeed": wind_spd, "windBearing": wind_brg, "battery": battery,
+                "payload": payload, "trainShiftSec": train_shift, "pilotDelaySec": pilot_delay,
+                "startCoord": xy_to_ll(state.position),
+            },
+        }
+
+        # 阶段 1：逐条执行 20 次扰动基准物理积分（第 0 条直接复用 base_pred，第 1..19 条逐个实算并流式推送）
+        sample_groups = make_samples(samples, DEFAULT_SEED)
+        ens_preds: list[dict] = []
+        sample_runs: list[dict] = []
+        for i, sample in enumerate(sample_groups):
+            if i == 0:
+                pred = deepcopy(base_pred)
+                pred["sample"] = sample
+            else:
+                st_i, wind_i = perturbed_inputs(state, wind_spd, wind_brg, sample)
+                pred = predict_60s(work, st_i, wind_i, sections, trains_now, source_sec=base_sec, step=advance_route)
+                pred["sample"] = sample
+            ens_preds.append(pred)
+            eff_ws = round(max(0.0, wind_spd + sample["dWindSpeed"]), 2)
+            eff_wb = round((wind_brg + sample["dWindBearing"]) % 360.0, 1)
+            conflict = pred.get("trainConflict")
+            run_row = {
+                "index": i,
+                "isBaseline": i == 0,
+                "windSpeed": eff_ws,
+                "windBearing": eff_wb,
+                "dx": round(sample["dx"], 1),
+                "dy": round(sample["dy"], 1),
+                "pilotDelay": round(sample["pilotDelay"], 1),
+                "minDist": pred["minDist"],
+                "endDist": pred["endDist"],
+                "ttc100": pred["ttc100"],
+                "ttc30": pred["ttc30"],
+                "trainConflict": conflict["trainCode"] + f" (+{conflict['atOffsetSec']}s)" if conflict else None,
+                "pathLL": pred["pathLL"],
+                "dists": [s["dist"] for s in pred["secSamples"]],
+            }
+            sample_runs.append(run_row)
+            done_units += 1
+            yield {
+                "type": "sample",
+                "done": i + 1,
+                "total": samples,
+                "progressPct": round(done_units / total_units * 100),
+                "run": run_row,
             }
 
-        # 2. 20 次扰动基准推演（第 0 条为零扰动基准）+ 空间/时间/能力三维汇总
-        sample_groups = make_samples(samples, DEFAULT_SEED)
-        ens_preds = run_ensemble(work, state, wind_spd, wind_brg, sections, trains_now,
-                                 source_sec=base_sec, samples=sample_groups)
         v2_risk = classify_v2(preds=ens_preds, registered=snap.registered, sectionName=snap.section_name,
                               contactable=snap.contactable)
         ens_summary = summarize_ensemble(ens_preds)
         envelope = _build_envelope(ens_preds)
+        base_metrics = _metrics(ens_summary)
 
-        # 3. 单因素敏感性归因分析（风速、风向、电量、载荷、列车时刻逐个独立扰动比较）
-        factor_res = run_factor_analysis(
-            work, state, wind_spd, wind_brg, sections, trains_now,
-            source_sec=base_sec, n=samples, seed=DEFAULT_SEED,
-            train_shift=lambda d: shifted_trains(d),
-        )
-        max_impact = max((f["impact"] for f in factor_res["factors"]), default=0.0) or 1.0
+        # 阶段 2：逐个因素执行单因素扰动对比（直接复用 ens_summary 基准，节省 20 次重复积分）
+        raw_factors = []
+        for f_idx, (fkey, flabel, funit, deltas) in enumerate(FACTOR_SPEC):
+            trials = []
+            for delta in deltas:
+                inputs = _variant_inputs(fkey, delta, work, state, wind_spd, wind_brg, trains_now, shifted_trains)
+                if inputs is None:
+                    continue
+                st_v, ws_v, wb_v, tr_v = inputs
+                var_m = _metrics(summarize_ensemble(run_ensemble(
+                    work, st_v, ws_v, wb_v, sections, tr_v, source_sec=base_sec, samples=sample_groups)))
+                trials.append({"delta": delta, "metrics": var_m, "impact": _impact(base_metrics, var_m),
+                               "text": _describe(flabel, funit, delta, base_metrics, var_m)})
+            done_units += 1
+            if trials:
+                worst = max(trials, key=lambda t: t["impact"])
+                raw_factors.append({"key": fkey, "label": flabel, "unit": funit,
+                                    "impact": max(abs(t["impact"]) for t in trials),
+                                    "worst": worst, "trials": trials})
+                yield {
+                    "type": "factor",
+                    "done": f_idx + 1,
+                    "total": len(FACTOR_SPEC),
+                    "progressPct": round(done_units / total_units * 100),
+                    "label": flabel,
+                    "text": worst["text"],
+                }
+
+        raw_factors.sort(key=lambda f: -f["impact"])
+        max_impact = max((f["impact"] for f in raw_factors), default=0.0) or 1.0
         factor_rows = []
-        for idx, fac in enumerate(factor_res["factors"]):
-            worst_trial = max(fac["trials"], key=lambda t: t["impact"])
-            delta = worst_trial["delta"]
+        for idx, fac in enumerate(raw_factors):
+            delta = fac["worst"]["delta"]
             sign = "+" if delta > 0 else ""
-            unit = {"windSpeed": "m/s", "windBearing": "°", "battery": "%",
-                    "payload": "kg", "trainShift": "s"}.get(fac["key"], "")
             factor_rows.append({
                 "key": fac["key"],
-                "label": f"{fac['label']} {sign}{delta:g}{unit}",
+                "label": f"{fac['label']} {sign}{delta:g}{fac['unit']}",
                 "impact": round(fac["impact"], 3),
                 "barPct": max(8, round(fac["impact"] / max_impact * 100)) if fac["impact"] > 0 else 4,
                 "rankTag": "最大" if idx == 0 and fac["impact"] > 0.02 else "",
-                "text": fac["text"],
+                "text": fac["worst"]["text"],
             })
 
-        # 4. 全部处置手段共用同一组 20 个样本进行效果评价与逐级升级推荐
-        eval_res = evaluate_methods(
-            work, state, wind_spd, wind_brg, sections, trains_now,
-            source_sec=base_sec, registered=snap.registered, sectionName=snap.section_name,
-            contactable=snap.contactable, station_dist=station_dist, safe_point=safe_xy,
-            rail_trains=rail_slow_trains, n=samples, seed=DEFAULT_SEED,
-        )
-        rec_key = eval_res["recommended"]
-        # 常态无入带风险（v1 常态且 20 次均未入 100m 带）时默认推荐不干预，避免无风险过度处置
+        # 阶段 3：逐种处置手段执行 20 次样本效果评估（"none" 直接复用 ens_preds）
+        track_dist = ens_preds[0]["currentDist"]
+        eval_entries = []
+        for m_idx, mkey in enumerate(method_keys):
+            method = METHODS[mkey]
+            ok, blocked = applicability(
+                method, station_dist=station_dist, track_dist=track_dist,
+                registered=snap.registered, contactable=snap.contactable, has_rail_option=True,
+            )
+            entry = {"key": mkey, "label": method.label, "tier": method.tier, "effect": method.effect,
+                     "feasible": ok, "blockedBy": blocked}
+            if ok:
+                delay = companion_delay(station_dist or 0) if mkey == "companion_uav" else method.delay
+                steps: list[EffectStep] = []
+                if mkey == "none":
+                    preds_m = ens_preds
+                    steps = [EffectStep(method, start_sec=0.0, success=True, safe_point=safe_xy) for _ in ens_preds]
+                else:
+                    def factory(sample, _m=method, _d=delay):
+                        """为本样本实例化驱离生效计时步进器。"""
+                        start = sample["pilotDelay"] if _m.uses_pilot_delay else _d
+                        st_step = EffectStep(_m, start_sec=start, success=sample["u"] < _m.success, safe_point=safe_xy)
+                        steps.append(st_step)
+                        return st_step
+
+                    t_fac = (lambda _s: rail_slow_trains) if method.effect == "rail" else None
+                    preds_m = run_ensemble(work, state, wind_spd, wind_brg, sections, trains_now,
+                                           source_sec=base_sec, samples=sample_groups,
+                                           step_factory=factory, trains_factory=t_fac)
+                resolved = [_resolved(p, s.stopped_at) for p, s in zip(preds_m, steps)]
+                cleared = [c for p, s, r in zip(preds_m, steps, resolved) if r
+                           for c in [_cleared_sec(p, s)] if c is not None]
+                risk_m = classify_v2(preds=preds_m, registered=snap.registered,
+                                     sectionName=snap.section_name, contactable=snap.contactable)
+                sum_m = summarize_ensemble(preds_m)
+                entry.update({
+                    "resolveProb": sum(resolved) / len(resolved),
+                    "clearedMedianSec": median(cleared) if cleared else None,
+                    "minDistMedian": sum_m["spatial"]["minDistMedian"],
+                    "workInterrupted": method.effect not in ("none", "rail"),
+                    "levelAfter": risk_m["levelText"],
+                    "rankAfter": risk_m["rank"],
+                })
+            eval_entries.append(entry)
+            done_units += 1
+            res_cnt_now = round(entry.get("resolveProb", 0.0) * samples) if ok else 0
+            yield {
+                "type": "method",
+                "done": m_idx + 1,
+                "total": len(method_keys),
+                "progressPct": round(done_units / total_units * 100),
+                "label": method.label,
+                "feasible": ok,
+                "resolveText": f"{res_cnt_now}/{samples}" if ok else "受限",
+            }
+
+        feasible_list = [r for r in eval_entries if r["feasible"]]
+        feasible_list.sort(key=lambda r: (-r["resolveProb"], r["rankAfter"], r["tier"], -r["minDistMedian"]))
+        blocked_list = [r for r in eval_entries if not r["feasible"]]
+        good = [r for r in feasible_list if r["resolveProb"] >= TARGET_RESOLVE]
+        pick = min(good, key=lambda r: (r["tier"], -r["resolveProb"])) if good else (feasible_list[0] if feasible_list else None)
+        rec_key = pick["key"] if pick else None
         if v1_risk["rank"] == 1 and ens_summary["spatial"]["p100"] == 0:
             rec_key = "none"
 
         action_rows = []
-        for item in eval_res["results"]:
+        for item in feasible_list + blocked_list:
             tier = item["tier"]
             t_tag = "0级" if tier == 0 else ("协同" if item["effect"] == "rail" else TIER_TAGS.get(tier, "一级"))
             res_cnt = round(item.get("resolveProb", 0.0) * samples) if item["feasible"] else 0
@@ -527,9 +640,14 @@ class SandboxService:
         else:
             rec_reason = "请结合现场射程与联络条件人工选择处置手段。"
 
-        return {
+        total_runs_executed = samples + len(raw_factors) * 2 * samples + sum(1 for r in feasible_list if r["key"] != "none") * samples
+        elapsed_ms = round((time.perf_counter() - t0) * 1000)
+
+        final_result = {
             "quickOnly": False,
             "sampleCount": samples,
+            "totalPhysicsRuns": total_runs_executed,
+            "elapsedMs": elapsed_ms,
             "baseline": self._serialize_baseline(snap),
             "effectiveParams": {
                 "windSpeed": wind_spd,
@@ -546,6 +664,7 @@ class SandboxService:
             "methodCurves": method_curves,
             "envelope": envelope,
             "ensemblePaths": [p["pathLL"] for p in ens_preds],
+            "sampleRuns": sample_runs,
             "cards": {
                 "riskCard": {
                     "levelKey": v1_risk["levelKey"],
@@ -576,12 +695,77 @@ class SandboxService:
                     "dwell100Median": sp["dwell100Median"],
                 },
                 "actionCard": {
-                    "estimateLabel": eval_res["label"],
+                    "estimateLabel": ESTIMATE_LABEL,
                     "recommendedKey": rec_key,
                     "recommendReason": rec_reason,
                     "methods": action_rows,
                 },
             },
+        }
+        yield {"type": "done", "progressPct": 100, "result": final_result}
+
+    def analyze(self, snapshot_token: str, *, overrides: dict | None = None,
+                selected_method: str | None = None, samples: int = DEFAULT_SAMPLES,
+                quick_only: bool = False) -> dict:
+        """执行沙盘推演：quick_only 仅算零扰动双线（20ms 拖动预览），完整模式汇总 20 次扰动与四张结论卡片。"""
+        if not quick_only:
+            last_res = None
+            for ev in self.analyze_events(snapshot_token, overrides=overrides,
+                                          selected_method=selected_method, samples=samples):
+                if ev["type"] == "done":
+                    last_res = ev["result"]
+            if last_res is None:
+                raise RuntimeError("沙盘推演未产出完整结果")
+            return last_res
+
+        snap = self._get(snapshot_token)
+        ov = overrides or {}
+        wind_spd = float(ov["windSpeed"]) if "windSpeed" in ov and ov["windSpeed"] is not None else snap.wind_speed
+        wind_brg = float(ov["windBearing"]) if "windBearing" in ov and ov["windBearing"] is not None else snap.wind_bearing
+        battery = float(ov["battery"]) if "battery" in ov and ov["battery"] is not None else snap.state.job.battery
+        payload = float(ov["payload"]) if "payload" in ov and ov["payload"] is not None else snap.state.job.payload
+        train_shift = float(ov["trainShiftSec"]) if "trainShiftSec" in ov and ov["trainShiftSec"] is not None else 0.0
+        pilot_delay = float(ov["pilotDelaySec"]) if "pilotDelaySec" in ov and ov["pilotDelaySec"] is not None else snap.pilot_delay_sec
+        start_index = int(ov["startIndex"]) if "startIndex" in ov and ov["startIndex"] is not None else None
+
+        battery = min(100.0, max(0.0, battery))
+        payload = min(snap.work.rated_payload, max(0.0, payload))
+        job = replace(snap.state.job, battery=battery, payload=payload)
+        state = (State(snap.work.points[start_index], start_index, job)
+                 if start_index is not None and 0 <= start_index < len(snap.work.points)
+                 else replace(snap.state, job=job))
+        work = replace(snap.work, battery=battery, payload=payload)
+        sections = snap.rail.track.exposed_sections
+        base_sec = snap.source_sec
+        total_shift = round(train_shift)
+        trains_now = [snap.rail.trains_at(max(0, base_sec + offset - total_shift)) for offset in range(61)]
+        rail_slow_copy = deepcopy(snap.rail)
+        rail_slow_copy.restrict(max(0, base_sec - total_shift))
+        rail_slow_trains = [rail_slow_copy.trains_at(max(0, base_sec + offset - total_shift)) for offset in range(61)]
+        safe_xy = ll_to_xy(snap.guide_target_ll)
+        station = nearest_station(state.position, snap.stations)
+        base_pred = predict_60s(work, state, wind_vector(wind_spd, wind_brg), sections, trains_now, source_sec=base_sec)
+        v1_risk = classify(pred=base_pred, disp={"stage": "idle"}, registered=snap.registered, sectionName=snap.section_name)
+        sim_a = _adapt_pred_for_canvas(base_pred)
+        method_curves = _deterministic_method_curves(
+            work, state, wind_spd, wind_brg, sections, trains_now, rail_slow_trains,
+            source_sec=base_sec, registered=snap.registered, contactable=snap.contactable,
+            station=station, safe_xy=safe_xy, exit_speed=snap.exit_desired_speed,
+            pilot_delay=pilot_delay, base_cap=sim_a["cap"],
+        )
+        chosen_key = selected_method if selected_method in method_curves else (
+            "gps_spoof" if "gps_spoof" in method_curves else "sms_voice")
+        return {
+            "quickOnly": True,
+            "baseline": self._serialize_baseline(snap),
+            "effectiveParams": {"windSpeed": wind_spd, "windBearing": wind_brg, "battery": battery,
+                                "payload": payload, "trainShiftSec": train_shift, "pilotDelaySec": pilot_delay,
+                                "startCoord": xy_to_ll(state.position)},
+            "selectedMethod": chosen_key,
+            "simA": sim_a,
+            "simB": method_curves.get(chosen_key, sim_a),
+            "methodCurves": method_curves,
+            "v1Risk": v1_risk,
         }
 
     def _load_local_ranked_fields(self) -> dict[str, dict]:

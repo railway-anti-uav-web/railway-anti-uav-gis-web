@@ -128,6 +128,18 @@ class SandboxHTTPTests(unittest.IsolatedAsyncioTestCase):
                 body = a_res.json()
                 self.assertEqual(body["effectiveParams"]["windSpeed"], 8.8)
                 self.assertIn("riskCard", body["cards"])
+                self.assertEqual(len(body["sampleRuns"]), 20)
+
+                s_res = await client.post("/api/v1/sandbox/analyze-stream", json={
+                    "snapshotToken": token,
+                    "overrides": {"windSpeed": 8.8},
+                    "samples": 20,
+                })
+                self.assertEqual(s_res.status_code, 200)
+                events = [__import__("json").loads(line) for line in s_res.text.splitlines() if line.strip()]
+                self.assertEqual(sum(1 for e in events if e["type"] == "sample"), 20)
+                self.assertEqual(sum(1 for e in events if e["type"] == "factor"), 5)
+                self.assertEqual(events[-1]["type"], "done")
 
                 h_res = await client.post("/api/v1/sandbox/handoff", json={
                     "snapshotToken": token,

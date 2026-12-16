@@ -34,6 +34,7 @@ class Api(unittest.IsolatedAsyncioTestCase):
                                       "/api/v1/monitor/control", "/api/v1/monitor/history",
                                       "/api/v1/sandbox/fields", "/api/v1/sandbox/capture/flight",
                                       "/api/v1/sandbox/capture/field", "/api/v1/sandbox/analyze",
+                                      "/api/v1/sandbox/analyze-stream",
                                       "/api/v1/sandbox/field-profile/{field_code}", "/api/v1/sandbox/handoff",
                                       "/api/v1/engine/run", "/api/v1/work", "/api/v1/performance",
                                       "/api/v1/environment/wind", "/api/v1/environment/weather-slots",
