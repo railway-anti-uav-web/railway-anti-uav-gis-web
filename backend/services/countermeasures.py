@@ -155,6 +155,7 @@ def preview_countermeasures(target: dict, flight, track, trains: list[list[dict]
             "trainConflict": run_pred["trainConflict"] if run_pred else None,
             "summaryText": _summary_text(avail, blocked, delay, run_pred, spec.effect),
             "pathLL": run_pred["pathLL"] if run_pred else None,
+            "secSamples": run_pred["secSamples"] if run_pred else None,
         }
 
     # 按当前风险等级的考察顺序挑选推荐手段：优先选与风险等级匹配的最低可行级别；若均未完全化解则选最近距轨最优的可行项

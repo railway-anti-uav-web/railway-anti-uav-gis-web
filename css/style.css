@@ -1873,7 +1873,9 @@ button:disabled {
 .python-monitor #responseCard #pilotActions {grid-template-columns:repeat(2,minmax(0,1fr))}
 .python-monitor .trend-chart-header,.python-monitor .trend-legend-inline {flex-wrap:wrap;row-gap:4px}
 .python-monitor .trend-legend-inline {font-size:11px;white-space:nowrap;gap:5px}
-.python-monitor #cmPreviewList button {white-space:normal;text-align:left;padding:8px;line-height:1.5}
-.python-monitor #cmPreviewList button.is-active {border-color:#36d39e;color:#67f6c3}
+.python-monitor #cmPreviewList > button {white-space:normal;text-align:left;padding:8px;line-height:1.5}
+.python-monitor #cmPreviewList > button.is-active {border-color:#36d39e;color:#67f6c3}
+.python-monitor #cmPreviewList .cm-row[data-compare] {cursor:pointer}
+.python-monitor #cmPreviewList .cm-row.is-previewing {border-color:rgba(54,211,158,0.65);background:rgba(20,58,52,0.36)}
 .python-monitor #forecastDetail .trend-chart-box {margin:6px 0}
 .python-monitor #responseCard .advice-box {font-size:12px;line-height:1.5}

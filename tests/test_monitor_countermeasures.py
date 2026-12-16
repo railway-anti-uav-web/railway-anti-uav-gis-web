@@ -132,5 +132,63 @@ class MonitorCountermeasures(unittest.TestCase):
         self.assertIsNotNone(pick(s3, "B").get("previousPrediction"))
 
 
+class MonitorCountermeasureHTTP(unittest.IsolatedAsyncioTestCase):
+    """通过 FastAPI HTTP 路由端到端校验设备驱离、自动升级开关、单机手动接管与按 revision 历史回看。"""
+
+    async def test_http_countermeasure_and_step_history(self):
+        """检查 /response 的 countermeasure/manual、/control 的 escalate 及 /history?revision=... 参数。"""
+        from unittest.mock import patch
+        import httpx
+        from backend.main import app
+
+        sec = 0
+        mon = build_monitor(timer=lambda: sec)
+        with patch("backend.api.monitor_routes.current_monitor", return_value=mon):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                await client.get("/api/v1/monitor/snapshot")
+                sec = 24
+                snap = (await client.get("/api/v1/monitor/snapshot")).json()
+                base = {"sessionId": snap["sessionId"], "revision": snap["revision"],
+                        "sourceSec": int(snap["sourceSec"])}
+                # 1. 开启自动逐级升级开关
+                esc_res = await client.post("/api/v1/monitor/control", json={**base, "action": "escalate", "enabled": True})
+                self.assertEqual(esc_res.status_code, 200)
+                snap = esc_res.json()
+                self.assertTrue(snap["autoEscalate"])
+                # 2. 暂停并在同一秒依次发送设备驱离与单机手动接管，检查同秒按 revision 回看
+                p_res = await client.post("/api/v1/monitor/control", json={
+                    "sessionId": snap["sessionId"], "revision": snap["revision"],
+                    "sourceSec": int(snap["sourceSec"]), "action": "pause", "enabled": True,
+                })
+                snap = p_res.json()
+                b = pick(snap, "B")
+                self.assertTrue(all("secSamples" in m for m in b["countermeasures"] if m["available"]))
+                cm_res = await client.post("/api/v1/monitor/response", json={
+                    "sessionId": snap["sessionId"], "revision": snap["revision"],
+                    "sourceSec": int(snap["sourceSec"]), "id": "B", "flightId": b["flightId"],
+                    "action": "countermeasure", "method": "gps_spoof",
+                })
+                self.assertEqual(cm_res.status_code, 200)
+                cm_frame = cm_res.json()
+                rev_cm = cm_frame["revision"]
+                self.assertIsNotNone(pick(cm_frame, "B")["activeBeam"])
+
+                man_res = await client.post("/api/v1/monitor/response", json={
+                    "sessionId": cm_frame["sessionId"], "revision": cm_frame["revision"],
+                    "sourceSec": int(cm_frame["sourceSec"]), "id": "B", "flightId": b["flightId"],
+                    "action": "manual",
+                })
+                self.assertEqual(man_res.status_code, 200)
+                man_frame = man_res.json()
+                self.assertTrue(pick(man_frame, "B")["response"]["manualLocked"])
+
+                # 按 cm_frame 的 revision 回看时应尚未锁定手动接管
+                hist = (await client.get(
+                    f"/api/v1/monitor/history?session={snap['sessionId']}&second=24&revision={rev_cm}"
+                )).json()
+                self.assertTrue(hist["reviewMode"])
+                self.assertFalse(pick(hist, "B")["response"]["manualLocked"])
+
+
 if __name__ == "__main__":
     unittest.main()

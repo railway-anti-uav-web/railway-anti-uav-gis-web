@@ -19,8 +19,10 @@ window.createMonitorReader = function createMonitorReader() {
     el("btnToggleSignal").disabled = locked || sending || !t;
     el("btnSimPilotAck").disabled = locked || sending || !actions.includes("ack");
     el("btnSimPilotTurn").disabled = locked || sending || !actions.includes("divert");
-    el("btnSimPilotTurn").textContent = t?.prediction.cooperative?.action==="turn" ? "模拟执行返航" : "模拟执行转离";
-    for (const node of all("#pilotOptions button")) node.disabled = locked || sending;
+    const pilotAct = ["turn","divert"].includes(t?.prediction.cooperative?.action)
+      ? t.prediction.cooperative.action : (t?.response.contact?.requestedRoute || t?.response.comparison || "divert");
+    el("btnSimPilotTurn").textContent = pilotAct==="turn" ? "模拟执行返航" : "模拟执行转离";
+    for (const node of all("#pilotOptions button, #cmPreviewList [data-exec-cm]")) node.disabled = locked || sending;
     el("btnToggleSignal").textContent = t?.signalLost ? "恢复选中机信号" : "中断选中机信号";
   }
 
@@ -43,7 +45,8 @@ window.createMonitorReader = function createMonitorReader() {
       node.title = "该工作区请使用本地 index.html";
     }
     document.querySelector("#responseCard .action-btn-row").hidden = true;
-    el("chkAutoEscalate").closest("label").hidden = true;
+    el("chkAutoEscalate").checked = false;
+    el("chkAutoEscalate").nextElementSibling.textContent = "低级手段未见效时自动逐级升级（默认手动）";
     el("selectSpawnIntent").hidden = true;
     el("chkAutoPilotResp").checked = false;
     el("chkAutoPilotResp").nextElementSibling.textContent = "自动模拟回执和执行（默认手动）";
@@ -64,6 +67,7 @@ window.createMonitorReader = function createMonitorReader() {
       if (action) respond(action);
     };
     el("cmPreviewList").onclick = e => {
+      if (e.target.closest("[data-exec-cm]")) return;
       const action = e.target.closest("[data-compare]")?.dataset.compare;
       if (action && selected()) {
         comparison = {action, flightId:selected().flightId};
@@ -80,6 +84,16 @@ window.createMonitorReader = function createMonitorReader() {
     status("正在连接",true);
   }
 
+  // 将后端设备手段预演条目包装成与飞手响应一致的绿色对照曲线结构，供大地图、近景窗与 60s 曲线共用。
+  function asCoopCurve(m) {
+    if (!m || !m.pathLL) return null;
+    return {
+      action: m.key, label: m.tierTag + "·" + m.name, pathLL: m.pathLL,
+      secSamples: m.secSamples || [], minDist: m.minDist, ttc100: m.ttc100,
+      ttc30: m.ttc30, delay: m.delaySec, trainConflict: m.trainConflict
+    };
+  }
+
   // 一次性切换同秒的地图、局部窗、右侧队列与曲线，不把手选对照方案写回服务器。
   function show(frame) {
     view = frame;
@@ -89,20 +103,24 @@ window.createMonitorReader = function createMonitorReader() {
     frame.selectedTargetId = t?.id || null;
     frame.wind.bearingText = window.PhysicsEngine.formatBearingText(frame.wind.bearing);
     if (t) {
-      const r = t.response;
+      const r = t.response, cms = t.countermeasures || [];
       const key = !frame.reviewMode && comparison?.flightId === t.flightId
         ? comparison.action : r.contact?.requestedRoute || r.comparison;
-      t.prediction.cooperative = r.alternatives.find(a => a.action === key) || r.alternatives[0];
+      const fromPilot = r.alternatives.find(a => a.action === key);
+      const fromCm = cms.find(m => m.key === key && m.pathLL);
+      const recCm = cms.find(m => m.recommended && m.pathLL) || cms.find(m => m.available && m.pathLL);
+      t.prediction.cooperative = fromPilot || asCoopCurve(fromCm) || r.alternatives[0] || asCoopCurve(recCm) || undefined;
     }
     redraw(frame);
     lock();
   }
 
-  // 根据服务端时间同步控件，其他浏览器改动暂停、倍速和自动回执时本页也会更新。
+  // 根据服务端时间同步控件，其他浏览器改动暂停、倍速、自动回执和自动升级时本页也会更新。
   function syncControls(frame) {
     el("btnPlayPause").textContent = frame.reviewMode ? "返回实时" : frame.paused ? "继续" : "暂停";
     for (const b of all(".speed-btn")) b.classList.toggle("is-active", +b.dataset.speed === frame.speedMultiplier);
     el("chkAutoPilotResp").checked = frame.autoPilotResponse;
+    if ("autoEscalate" in frame) el("chkAutoEscalate").checked = !!frame.autoEscalate;
     el("pilotDelayBox").hidden = !frame.autoPilotResponse || frame.monitorVersion<3;
     if (frame.pilotDelay) el("pilotDelay").value = String(frame.pilotDelay);
     el("selectSpawnIntent").hidden = !frame.monitorVersion;
@@ -145,11 +163,13 @@ window.createMonitorReader = function createMonitorReader() {
     status();
   }
 
-  // 右栏先展示同一架飞机的两个假设。用数值标出仍会进入的范围，不因距离略有改善就标为成功。
+  // 右栏先展示同一架飞机的两个飞手假设。进入设备驱离后隐藏飞手路线选择器。
   function pilotChoice(t) {
-    const r=t.response, d=t.disposition, alt=t.prediction.cooperative;
+    const r=t.response, d=t.disposition, cur=t.prediction.cooperative;
+    const alt=r.alternatives.find(a=>a.action===cur?.action) ||
+      r.alternatives.find(a=>a.action===(r.contact?.requestedRoute || r.comparison)) || r.alternatives[0];
     const offered=r.actions.includes("notice");
-    el("pilotChoice").hidden = view.reviewMode || !alt || view.monitorVersion<3;
+    el("pilotChoice").hidden = view.reviewMode || !alt || Boolean(d.activeMethodKey) || view.monitorVersion<3;
     if (!alt) return;
     const automatic=!!r.due || (offered && view.autoPilotResponse);
     el("pilotMode").textContent = automatic ? "自动响应 · 演练" : "手动响应 · 演练";
@@ -194,19 +214,27 @@ window.createMonitorReader = function createMonitorReader() {
     el("pilotActions").hidden = !r.actions.length || view.reviewMode;
     for (const button of all("[data-pilot-event]")) button.hidden = !r.actions.includes(button.dataset.pilotEvent);
     pilotChoice(target);
-    el("verifyStepper").hidden = !(r.contactable ?? target.registered) || d.stage === "idle" || target.signalLost;
+    const hasDevice = Boolean(d.activeMethodKey);
+    el("verifyStepper").hidden = (!hasDevice && (!(r.contactable ?? target.registered) || d.stage === "idle")) || target.signalLost;
     const count = d.recedingStreak || 0;
-    const steps = [["提醒",d.noticeSec!=null],[r.status==="未回应"?"未回应":"回执",d.ackSec!=null],
-      [d.turnStartSec==null?"执行":r.route==="turn"?"返航指令":"转离指令",d.turnStartSec!=null],
-      [d.clearedSec!=null?"已解除":"复核 "+count+"/3",d.clearedSec!=null]];
+    const steps = hasDevice
+      ? [["1. 手段下发", d.noticeSec!=null],
+         ["2. 波束锁定", d.ackSec!=null],
+         [d.landedSec!=null ? "3. 受控触地" : target.lastObservation.mode==="controlled_descending" ? "3. 受控缓降中" : "3. 波束偏离",
+          d.landedSec!=null || count>0 || target.lastObservation.mode==="controlled_descending"],
+         [d.clearedSec!=null ? "4. 停波解除" : "4. 复核 "+count+"/3", d.clearedSec!=null]]
+      : [["提醒",d.noticeSec!=null],[r.status==="未回应"?"未回应":"回执",d.ackSec!=null],
+         [d.turnStartSec==null?"执行":r.route==="turn"?"返航指令":"转离指令",d.turnStartSec!=null],
+         [d.clearedSec!=null?"已解除":"复核 "+count+"/3",d.clearedSec!=null]];
     el("verifyStepper").querySelectorAll(".v-step").forEach((node,i)=>{
       node.textContent = steps[i][0];
       node.classList.toggle("is-done",steps[i][1]);
       node.classList.toggle("is-active",d.clearedSec==null && i===steps.findIndex(s=>!s[1]));
     });
-    el("activeJob").textContent = [target.lastObservation.jobLabel,
+    const beamText = target.activeBeam ? `${target.activeBeam.stationName}波束 ${target.activeBeam.powerPct}%` : "";
+    el("activeJob").textContent = [target.lastObservation.jobLabel, beamText,
       target.signalLost ? "最后观测 · "+(view.worldSec-target.lastObservation.sec)+" 秒前" :
-      d.noticeSec!=null && d.stage!=="idle" && (d.ackSec==null?"未回执":"已回执")].filter(Boolean).join(" · ");
+      !hasDevice && d.noticeSec!=null && d.stage!=="idle" && (d.ackSec==null?"未回执":"已回执")].filter(Boolean).join(" · ");
     const alt = p.cooperative;
     const legend = document.querySelector(".trend-legend-inline");
     legend.replaceChildren();
@@ -222,10 +250,16 @@ window.createMonitorReader = function createMonitorReader() {
     key.lastChild.textContent = alt?.label || "";
     const old = document.querySelector(".leg-prev").parentElement;
     old.hidden = !target.previousPrediction;
-    if (target.previousPrediction) old.lastChild.textContent = "变更前 · "+(view.worldSec-target.previousPrediction.computedAtSec)+" 秒前";
-    // 未登记目标不假设飞手会回执，改为展示后端计算的两种模拟通报结果。
+    if (target.previousPrediction) {
+      const tag = target.previousPrediction.lockedForAction ? "执行前原预测" : "变更前";
+      old.lastChild.textContent = tag+" · "+(view.worldSec-target.previousPrediction.computedAtSec)+" 秒前";
+    }
+    // 同时展示飞手路线对照、一至三级柔性驱离手段预演与人工接管按钮，以及通报班次影响。
     const preview = r.railPreview;
-    el("comparisonDetail").hidden = !alt && !preview;
+    const cms = target.countermeasures || [];
+    el("comparisonDetail").hidden = !alt && !preview && !cms.length;
+    el("comparisonDetail").querySelector("summary").textContent =
+      cms.length ? "一至三级柔性驱离预演与备选方案" : "查看备选方案";
     const report = document.querySelector('[data-pilot-event="report"]');
     report.className="btn-chip";
     report.style.order="";
@@ -233,12 +267,59 @@ window.createMonitorReader = function createMonitorReader() {
     const lines = r.alternatives.map(item => {
       const button = document.createElement("button");
       button.type="button";
-      button.className="btn-chip"+(item===alt?" is-active":"");
+      button.className="btn-chip"+(alt?.action===item.action?" is-active":"");
       button.dataset.compare=item.action;
       const when = item.ttc100 == null ? "未入带" : item.ttc100===0 ? "已入带" : item.ttc100+" s 入带";
       button.textContent = item.label+" · "+item.delay+" s 后响应 · 最近 "+item.minDist+" m · "+when+(item.trainConflict?" · 列车交叠":"");
       return button;
     });
+    for (const m of cms) {
+      if (m.key === "sms_voice" && r.alternatives.length) continue;
+      const row = document.createElement("div");
+      const isAct = d.activeMethodKey === m.key && d.clearedSec == null;
+      const isPrev = alt?.action === m.key;
+      row.className = `cm-row ${m.recommended ? "is-recommended" : ""} ${isAct ? "is-active-cm" : ""} ${isPrev ? "is-previewing" : ""}`.trim();
+      if (m.available && m.pathLL) row.dataset.compare = m.key;
+      const tag = document.createElement("span");
+      tag.className = "cm-tier-tag";
+      tag.textContent = m.tierTag;
+      const main = document.createElement("div");
+      main.className = "cm-main-col";
+      const nm = document.createElement("span");
+      nm.className = "cm-name";
+      nm.textContent = m.name + (m.stationName ? `（${m.stationName} ${Math.round(m.stationDist)}m）` : "");
+      const sm = document.createElement("span");
+      sm.className = "cm-summary";
+      sm.textContent = m.summaryText;
+      main.append(nm, sm);
+      const ctrlWrap = document.createElement("div");
+      if (view.reviewMode) {
+        const sp = document.createElement("span");
+        sp.className = "cm-unavail";
+        sp.textContent = m.recommended ? "★推荐" : m.feasible ? "可行" : "受限";
+        ctrlWrap.append(sp);
+      } else if (isAct) {
+        const sp = document.createElement("span");
+        sp.className = "cm-unavail";
+        sp.style.color = "#69d8ff";
+        sp.textContent = d.landedSec != null ? "已降落" : "波束中";
+        ctrlWrap.append(sp);
+      } else if (m.available && m.key !== "sms_voice" && d.landedSec == null) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "cm-act-btn" + (m.recommended ? " is-rec" : "");
+        btn.dataset.execCm = m.key;
+        btn.textContent = m.recommended ? "★ 推荐" : m.feasible ? "执行" : "试执行";
+        ctrlWrap.append(btn);
+      } else {
+        const sp = document.createElement("span");
+        sp.className = "cm-unavail";
+        sp.textContent = m.available ? "上方提醒" : "受限";
+        ctrlWrap.append(sp);
+      }
+      row.append(tag, main, ctrlWrap);
+      lines.push(row);
+    }
     if (preview) {
       const text = document.createElement("div");
       text.className = "metric-sub";
@@ -308,7 +389,7 @@ window.createMonitorReader = function createMonitorReader() {
     if (sending) {
       if (path!=="control") return;
       const last = pending.at(-1);
-      if (last?.fields.action === fields.action && ["weather","wind","speed","arrivals","pilot"].includes(fields.action)) {
+      if (last?.fields.action === fields.action && ["weather","wind","speed","arrivals","pilot","escalate"].includes(fields.action)) {
         last.fields=fields;
       } else if (pending.length < 12) pending.push({session:live.sessionId,fields});
       else message("操作较多，请等待当前输入完成。");
@@ -324,8 +405,19 @@ window.createMonitorReader = function createMonitorReader() {
     const t = selected();
     if (!t || sending || unavailable() || (action!=="signal" && !t.response.actions.includes(action))) return;
     chosen = {id:t.id,flightId:t.flightId};
-    const route=action==="notice" && view.monitorVersion>=3 ? t.prediction.cooperative?.action : undefined;
+    const pilotAct = ["turn","divert"].includes(t.prediction.cooperative?.action)
+      ? t.prediction.cooperative.action : (t.response.contact?.requestedRoute || t.response.comparison);
+    const route=action==="notice" && view.monitorVersion>=3 ? pilotAct : undefined;
     send("response",{action,...chosen,route});
+  }
+
+  // 下发一至三级设备柔性驱离手段（短信劝离复用提醒事件）。
+  function executeCountermeasure(_targetId, methodKey) {
+    const t = selected();
+    if (!t || sending || unavailable()) return;
+    if (methodKey === "sms_voice") return respond("notice");
+    chosen = {id:t.id,flightId:t.flightId};
+    send("response",{action:"countermeasure",method:methodKey,...chosen});
   }
 
   // 风场和班次作用于整个模拟世界。
@@ -333,14 +425,15 @@ window.createMonitorReader = function createMonitorReader() {
     return send("control",{action,...fields});
   }
 
-  // 回看使用单独请求，拖动滑条只显示最后选定的时刻，后台时间仍按原设置推进。
-  async function seekHistorySnapshot(second, targetId) {
+  // 回看使用单独请求，传入 revision 时精准还原暂停同秒的某一步操作快照；拖动滑条按整秒浏览。
+  async function seekHistorySnapshot(second, targetId, revision) {
     if (!live || sending || offline) return;
     historyRequest?.abort();
     const controller = historyRequest = new AbortController();
     const session = live.sessionId;
+    const revQuery = Number.isInteger(revision) ? "&revision="+revision : "";
     try {
-      const res = await fetch("/api/v1/monitor/history?session="+session+"&second="+Math.ceil(second),
+      const res = await fetch("/api/v1/monitor/history?session="+session+"&second="+Math.ceil(second)+revQuery,
                               {signal:controller.signal,cache:"no-store"});
       const frame = await res.json();
       if (controller.signal.aborted || live.sessionId!==session) return;
@@ -389,6 +482,8 @@ window.createMonitorReader = function createMonitorReader() {
     setSpeedMultiplier:multiplier=>control("speed",{multiplier}),
     setAutomation:(name,enabled)=>control(name==="autoWeather"?"weather":"arrivals",{enabled}),
     setAutoPilotResponse:enabled=>control("pilot",{enabled,...(enabled && live?.monitorVersion>=3 ? {pilotDelay:+el("pilotDelay").value} : {})}),
+    setAutoEscalate:enabled=>control("escalate",{enabled}),
+    executeCountermeasure,
     setWind:({speed,bearing})=>control("wind",{speed,bearing}),
     loadScenario:scene=>control("scene",{scene}),
     spawnExternalTarget:({coord,category,intent})=>control("spawn",{coord,category,...(live?.monitorVersion?{intent}:{})}),
@@ -397,7 +492,12 @@ window.createMonitorReader = function createMonitorReader() {
     notifyRailDuty:()=>control("restrict"),
     toggleTargetSignal:()=>respond("signal"),
     triggerPilotAck:()=>respond("ack"),
-    triggerPilotTurnAway:()=>respond(selected()?.prediction.cooperative?.action || "divert"),
+    triggerPilotTurnAway:()=>{
+      const t=selected();
+      const act=["turn","divert"].includes(t?.prediction.cooperative?.action)
+        ? t.prediction.cooperative.action : (t?.response.contact?.requestedRoute || t?.response.comparison || "divert");
+      return respond(act);
+    },
     selectTarget(id) {
       const t = view?.targets.find(t=>t.id===id);
       if (!t) return;

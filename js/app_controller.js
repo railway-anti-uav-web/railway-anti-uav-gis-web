@@ -369,9 +369,13 @@
     }
   });
 
-  // 右下事件流：点击事件回看当时快照（后台实时世界继续运行）
+  // 右下事件流：点击事件回看当时快照（后台实时世界继续运行；后端模式支持按事件修订号精准回看同秒多步）
   delegatePress("monitorEventList", "[data-seek-sec]", item => {
-    if (backendMode) return world.seekHistorySnapshot(Number(item.dataset.seekSec), item.dataset.seekTarget);
+    if (backendMode) {
+      const revRaw = item.dataset.seekRev;
+      const rev = revRaw !== undefined && revRaw !== "" ? Number(revRaw) : undefined;
+      return world.seekHistorySnapshot(Number(item.dataset.seekSec), item.dataset.seekTarget, rev);
+    }
     const tid = item.getAttribute("data-seek-target");
     if (tid) world.selectTarget(tid);
     world.seekHistorySnapshot(Number(item.getAttribute("data-seek-sec")));
@@ -572,7 +576,7 @@
       .map(ev => {
         const toneCls = ev.tone === "warn" ? "tone-evt-warn" : ev.tone === "ok" ? "tone-evt-ok" : "";
         return `
-          <div class="event-item ${toneCls}" data-seek-sec="${ev.sec}" data-seek-target="${ev.targetId || ""}">
+          <div class="event-item ${toneCls}" data-seek-sec="${ev.sec}" data-seek-rev="${ev.revision ?? ""}" data-seek-target="${ev.targetId || ""}">
             <div class="event-top">
               <span>${ev.title}</span>
               <span class="event-clock">${ev.clock}</span>
