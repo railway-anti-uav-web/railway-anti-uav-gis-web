@@ -695,12 +695,36 @@ button:disabled {
   background: #07131f;
 }
 
+#closeupCesium {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+}
+
+#closeupCesium .cesium-viewer,
+#closeupCesium .cesium-viewer-cesiumWidgetContainer,
+#closeupCesium .cesium-widget,
+#closeupCesium .cesium-widget canvas {
+  width: 100%;
+  height: 100%;
+}
+
+#closeupCesium .cesium-viewer-toolbar,
+#closeupCesium .cesium-viewer-bottom,
+#closeupCesium .cesium-viewer-animationContainer,
+#closeupCesium .cesium-viewer-timelineContainer {
+  display: none;
+}
+
 .closeup-card.is-expanded .closeup-canvas-wrap {
   flex: 1;
   height: auto;
 }
 
 #closeupCanvas {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
   display: block;
   width: 100%;
   height: 100%;

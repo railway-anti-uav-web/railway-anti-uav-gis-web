@@ -144,7 +144,8 @@
               <button type="button" class="btn-chip" id="btnCloseupExpand" title="放大或还原局部预测窗口">放大</button>
             </div>
           </header>
-          <div class="closeup-canvas-wrap">
+          <div class="closeup-canvas-wrap" id="closeupStage">
+            <div id="closeupCesium"></div>
             <canvas id="closeupCanvas" width="520" height="320"></canvas>
           </div>
           <footer class="closeup-legend">
@@ -152,7 +153,7 @@
             <span class="leg-item"><i class="leg-line leg-forecast"></i>最新 60s 预测</span>
             <span class="leg-item"><i class="leg-line leg-prev"></i>变更前预测</span>
             <span class="leg-item"><i class="leg-line leg-coop"></i>劝离退避参考</span>
-            <span class="closeup-hint">滚轮缩放 · 拖拽平移</span>
+            <span class="closeup-hint">滚轮缩放 · 拖拽旋转</span>
           </footer>
         </section>
 
@@ -635,6 +636,7 @@
   <script src="./js/candidate_fields_data.js"></script>
   <script src="./js/realtime_world.js"></script>
   <script src="./js/map_view.js"></script>
+  <script src="./js/cesium_shared.js"></script>
   <script src="./js/closeup_view.js"></script>
   <script src="./js/scene3d_view.js"></script>
   <script src="./js/app_controller.js"></script>

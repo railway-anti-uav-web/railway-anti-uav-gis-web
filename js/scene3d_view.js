@@ -2,24 +2,17 @@
 // Cesium 在第一次打开「三维场景」时再加载，避免拖慢实时监测首页。
 // 作业飞机相对地面 28 米，列车相对地面 5 米。地形用天地图 swdx 高程。
 window.createScene3dView = function createScene3dView(options) {
-  const CESIUM_BASE = "https://unpkg.com/cesium@1.124.0/Build/Cesium/";
   const WORK_AGL = 28;
   const TRAIN_AGL = 5;
   // 文件根节点已含 0.01 缩放，再乘 12 后翼展约 2.5 米。
   const DRONE_URI = "./assets/models/drone_for_agriculturelow_poly.glb";
   const DRONE_SCALE = 12;
-  const TERRAIN_SAMPLES = 65;
-  const TERRAIN_MIN_LEVEL = 4;
-  const TERRAIN_MAX_LEVEL = 11;
-  // 影像和地形共用同一套瓦片。再往下拆不会更真，只会在主线程上继续造网格。
-  const TERRAIN_DETAIL_LEVEL = 14;
   const container = document.getElementById(options.containerId);
   const statusEl = document.getElementById(options.statusId);
   const readoutEl = document.getElementById(options.readoutId);
   const clockEl = document.getElementById("scene3dClock");
 
   let viewer = null;
-  let loadPromise = null;
   let staticBuilt = false;
   let staticLiftAt = 0;
   let cameraMode = "corridor";
@@ -27,10 +20,6 @@ window.createScene3dView = function createScene3dView(options) {
   const liveIds = new Set();
   const lineStyle = new Map();
   const groundMemo = new Map();
-  const terrainGrids = new Map();
-  const terrainResolved = new Map();
-  const terrainQueue = [];
-  let terrainActive = 0;
 
   function setStatus(text) {
     if (statusEl) statusEl.textContent = text;
@@ -85,171 +74,6 @@ window.createScene3dView = function createScene3dView(options) {
     return Cesium.Cartesian3.fromDegreesArrayHeights(flat);
   }
 
-  async function inflateZlib(buffer) {
-    const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
-    const decode = async (payload, format) => {
-      const stream = new Blob([payload]).stream().pipeThrough(new DecompressionStream(format));
-      return new Uint8Array(await new Response(stream).arrayBuffer());
-    };
-    try {
-      return await decode(bytes, "deflate");
-    } catch (error) {
-      return decode(bytes.subarray(2, bytes.length - 4), "deflate-raw");
-    }
-  }
-
-  function decodeElevation(bytes) {
-    const count = 150 * 150;
-    if (bytes.length < count * 2) return null;
-    const grid = new Float32Array(count);
-    for (let i = 0; i < count; i++) {
-      let height = bytes[i * 2] + (bytes[i * 2 + 1] << 8);
-      if (height > 32767) height -= 65536;
-      grid[i] = height > 10000 || height < -500 ? 0 : height;
-    }
-    return grid;
-  }
-
-  function bilinearElevation(grid, x, y) {
-    const x0 = Math.max(0, Math.min(148, Math.floor(x)));
-    const y0 = Math.max(0, Math.min(148, Math.floor(y)));
-    const tx = Math.max(0, Math.min(1, x - x0));
-    const ty = Math.max(0, Math.min(1, y - y0));
-    const i = y0 * 150 + x0;
-    const h00 = grid[i];
-    const h10 = grid[i + 1];
-    const h01 = grid[i + 150];
-    const h11 = grid[i + 151];
-    return h00 * (1 - tx) * (1 - ty) + h10 * tx * (1 - ty) + h01 * (1 - tx) * ty + h11 * tx * ty;
-  }
-
-  function sampleElevation(grid, x0, y0, x1, y1) {
-    const out = new Float32Array(TERRAIN_SAMPLES * TERRAIN_SAMPLES);
-    const spanX = Math.max(1, x1 - x0);
-    const spanY = Math.max(1, y1 - y0);
-    for (let row = 0; row < TERRAIN_SAMPLES; row++) {
-      const gy = y0 + (row / (TERRAIN_SAMPLES - 1)) * spanY;
-      for (let col = 0; col < TERRAIN_SAMPLES; col++) {
-        const gx = x0 + (col / (TERRAIN_SAMPLES - 1)) * spanX;
-        out[row * TERRAIN_SAMPLES + col] = bilinearElevation(grid, gx, gy);
-      }
-    }
-    return out;
-  }
-
-  function pumpTerrainQueue() {
-    while (terrainActive < 8 && terrainQueue.length) {
-      const job = terrainQueue.shift();
-      terrainActive += 1;
-      job.task().then(job.resolve, job.reject).finally(() => {
-        terrainActive -= 1;
-        pumpTerrainQueue();
-      });
-    }
-  }
-
-  function loadElevationGrid(token, x, y, level) {
-    const key = level + "/" + x + "/" + y;
-    if (terrainGrids.has(key)) return terrainGrids.get(key);
-    const subdomain = (x + y) % 8;
-    const url = "https://t" + subdomain + ".tianditu.gov.cn/mapservice/swdx?T=elv_c&x="
-      + x + "&y=" + y + "&l=" + (level + 1) + "&tk=" + token;
-    const pending = new Promise((resolve, reject) => {
-      terrainQueue.push({
-        resolve,
-        reject,
-        task: () => fetch(url).then(async response => {
-          if (!response.ok) return null;
-          const buffer = await response.arrayBuffer();
-          if (buffer.byteLength < 1000) return null;
-          return decodeElevation(await inflateZlib(buffer));
-        })
-      });
-      pumpTerrainQueue();
-    }).then(grid => {
-      if (grid) terrainResolved.set(key, grid);
-      return grid;
-    }).catch(() => null);
-    terrainGrids.set(key, pending);
-    return pending;
-  }
-
-  function flatHeights(height) {
-    const out = new Float32Array(TERRAIN_SAMPLES * TERRAIN_SAMPLES);
-    out.fill(height);
-    return out;
-  }
-
-  function terrainProvider(Cesium, token) {
-    const provider = new Cesium.CustomHeightmapTerrainProvider({
-      width: TERRAIN_SAMPLES,
-      height: TERRAIN_SAMPLES,
-      credit: "天地图三维地形",
-      callback(x, y, level) {
-        if (!token || level < TERRAIN_MIN_LEVEL) return flatHeights(160);
-        let srcX = x;
-        let srcY = y;
-        let srcLevel = level;
-        let x0 = 0;
-        let y0 = 0;
-        let x1 = 149;
-        let y1 = 149;
-        if (level > TERRAIN_MAX_LEVEL) {
-          const shift = level - TERRAIN_MAX_LEVEL;
-          srcLevel = TERRAIN_MAX_LEVEL;
-          srcX = x >> shift;
-          srcY = y >> shift;
-          const sub = 1 << shift;
-          const localX = x - (srcX << shift);
-          const localY = y - (srcY << shift);
-          x0 = (localX * 149) / sub;
-          y0 = (localY * 149) / sub;
-          x1 = ((localX + 1) * 149) / sub;
-          y1 = ((localY + 1) * 149) / sub;
-          const parentKey = srcLevel + "/" + srcX + "/" + srcY;
-          const ready = terrainResolved.get(parentKey);
-          if (ready) return sampleElevation(ready, x0, y0, x1, y1);
-          return (terrainGrids.get(parentKey) || loadElevationGrid(token, srcX, srcY, srcLevel)).then(grid => {
-            return grid ? sampleElevation(grid, x0, y0, x1, y1) : flatHeights(160);
-          });
-        }
-        const key = srcLevel + "/" + srcX + "/" + srcY;
-        return (terrainGrids.get(key) || loadElevationGrid(token, srcX, srcY, srcLevel)).then(grid => {
-          return grid ? sampleElevation(grid, x0, y0, x1, y1) : flatHeights(160);
-        });
-      }
-    });
-    const estimated = provider.getLevelMaximumGeometricError.bind(provider);
-    provider.getLevelMaximumGeometricError = level => {
-      // 近距离时真实误差仍然大于屏幕阈值，Cesium 会一级级拆到地平线外。
-      // 到这一级就告诉它“已经够细”，后面的瓦片不再创建。
-      if (level >= TERRAIN_DETAIL_LEVEL) return 0.05;
-      return estimated(level);
-    };
-    return provider;
-  }
-
-  function loadCesium() {
-    if (window.Cesium) return Promise.resolve();
-    if (loadPromise) return loadPromise;
-    window.CESIUM_BASE_URL = CESIUM_BASE;
-    loadPromise = new Promise((resolve, reject) => {
-      const link = document.createElement("link");
-      link.rel = "stylesheet";
-      link.href = CESIUM_BASE + "Widgets/widgets.css";
-      document.head.appendChild(link);
-      const script = document.createElement("script");
-      script.src = CESIUM_BASE + "Cesium.js";
-      script.onload = () => resolve();
-      script.onerror = () => {
-        loadPromise = null;
-        reject(new Error("三维引擎加载失败"));
-      };
-      document.head.appendChild(script);
-    });
-    return loadPromise;
-  }
-
   function imageryProvider(Cesium) {
     const token = window.RAILWAY_GEO?.tdtToken;
     if (!token) {
@@ -277,7 +101,7 @@ window.createScene3dView = function createScene3dView(options) {
       fullscreenButton: false,
       infoBox: false,
       selectionIndicator: false,
-      terrainProvider: terrainProvider(Cesium, window.RAILWAY_GEO?.tdtToken)
+      terrainProvider: window.RailwayCesium.terrainProvider(Cesium, window.RAILWAY_GEO?.tdtToken)
     };
     if (typeof Cesium.ImageryLayer === "function") {
       viewerOptions.baseLayer = new Cesium.ImageryLayer(provider);
@@ -727,7 +551,7 @@ window.createScene3dView = function createScene3dView(options) {
     opening = true;
     setStatus("正在加载三维引擎");
     try {
-      await loadCesium();
+      await window.RailwayCesium.load();
       viewer = createViewer(window.Cesium);
       buildStaticLayers();
       setStatus("天地图影像与地形 · 作业高度相对地面");
