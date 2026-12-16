@@ -13,6 +13,8 @@ def freeze(service):
     state._archive = {}
     state._cache = None
     state._contacts = deepcopy(service._contacts)
+    state._flight_notes = deepcopy(service._flight_notes)
+    state._field_note = deepcopy(service._field_note)
     state._reports = service._reports.copy()
     state._due = deepcopy(service._due)
     state._lost = service._lost.copy()

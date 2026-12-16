@@ -15,7 +15,7 @@ from model_library.risk import from_observation
 
 from .comparison import assess, changed_runs, priority, rail_preview
 from .countermeasures import auto_escalate_step, execute_device, preview_countermeasures
-from .entry.targets import sample_free_field, spawn
+from .entry.targets import sample_free_field, spawn, spawn_field_trial
 from .response import CONTACT_EVENTS, available, describe
 from .session import change_route, freeze, pilot_step, schedule_response
 
@@ -88,6 +88,8 @@ class Monitor:
         self._auto_pilot, self._auto_escalate, self._arrivals = False, False, False
         self._pilot_delay = None
         self._contacts = {}
+        self._flight_notes = {}
+        self._field_note = None
         self._observe()
         self._stamp_events()
         self._remember()
@@ -246,6 +248,9 @@ class Monitor:
             conflict = prediction["trainConflict"]
             target["risk"]["trainPassText"] = (f"{conflict['trainCode']} 次 +{conflict['atOffsetSec']} 秒"
                                                  if conflict else "60 秒内未预计交叠")
+            saved_note = self._flight_notes.get(key)
+            if saved_note:
+                target["sandboxNote"] = deepcopy(saved_note)
         if by_id:
             raise RuntimeError("预测含未在场架次")
         # 用当前登记架次回填计划摘要，临时未登记目标即使落在同一地块也不占用计划。
@@ -262,7 +267,8 @@ class Monitor:
                      scenarioKey=self._scene, autoPilotResponse=self._auto_pilot,
                      autoEscalate=self._auto_escalate,
                      autoArrivals=self._arrivals, reviewMode=review, lastEventId=source.snapshot()["lastEventId"])
-        frame.update(monitorVersion=4, pilotDelay=self._pilot_delay, source="python", sessionId=self._session, sourceSec=now, revision=self._revision,
+        frame.update(monitorVersion=5, pilotDelay=self._pilot_delay, source="python", sessionId=self._session, sourceSec=now, revision=self._revision,
+                     fieldNote=deepcopy(self._field_note),
                      events=[_event(e, self._event_revs) for e in reversed(self.world.events_after()[-20:])])
         return frame
 
@@ -489,3 +495,35 @@ class Monitor:
         with self._lock:
             self._sync()
             return self._result()
+
+    def attach_sandbox_note(self, note: dict) -> dict:
+        """将推演沙盘冻结的 A/B 预测轨迹挂回实时监测帧，供走廊地图叠加对比预测与实飞轨迹。"""
+        with self._lock:
+            self._sync()
+            if note.get("kind") == "flight" and note.get("targetId") and note.get("flightId"):
+                self._flight_notes[(note["targetId"], int(note["flightId"]))] = deepcopy(note)
+            else:
+                self._field_note = deepcopy(note)
+            return self._result(True)
+
+    def spawn_sandbox_field(self, *, field_code: str, battery: float, payload: float,
+                            start_coord: list[float], wind_speed: float | None = None,
+                            wind_bearing: float | None = None, note: dict | None = None) -> str:
+        """将沙盘候选田块推演工况投放为实时监测新架次，可选同步沙盘风场并挂载预测对照线。"""
+        with self._lock:
+            self._sync()
+            if len(self.world.fleet.active) >= 10:
+                raise ValueError("当前在空目标已满 10 架，请先切换场景或等待目标退出")
+            if wind_speed is not None and wind_bearing is not None:
+                self._save_before()
+                self.world.apply("wind", speed=wind_speed, bearing=wind_bearing)
+            name = spawn_field_trial(self, field_code, battery, payload, start_coord)
+            flight = self.world.fleet.active[name]
+            self._trails[name, flight.flight_id] = deque([xy_to_ll(flight.state.position)], maxlen=120)
+            if note:
+                bound = {**deepcopy(note), "kind": "flight", "targetId": name, "flightId": flight.flight_id}
+                self._flight_notes[(name, flight.flight_id)] = bound
+                self._field_note = deepcopy(note)
+            res = self._result(True)
+            res["spawnedId"] = name
+            return name

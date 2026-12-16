@@ -1,0 +1,776 @@
+"""推演沙盘综合分析服务：原始精度快照克隆、20 次扰动推演、单因素敏感性归因、多驱离方案对比与田块画像。
+
+核心设计原则：
+1. 修复 P01 取整偏差：从实时监测复制在飞目标时，在服务端完整保存原始浮点精度的 Work、State（含未取整电量、载荷、米制位置、航点序号与作业阶段）与列车运行表副本；用户未手动改动的参数一律沿用快照原值。
+2. 保持风险定级口径清晰：主结论卡同时给出与《实时监测》完全一致的第一版 v1 定级（保证同秒不改参时两页零差异）以及 20 次扰动推演的入带条数统计与 v2 对照说明。
+3. 一次推演输出四张结论卡片（风险多高、为什么、什么时候、怎么处置）及所有可用手段的确定性 60 秒轨迹，前端点击任意方案可即时切换绿色对照曲线。
+"""
+
+from collections import OrderedDict
+from copy import deepcopy
+from dataclasses import dataclass, replace
+import json
+from pathlib import Path
+from statistics import median
+from threading import Lock
+
+from model_library.common import Job, State, Vec2, Work
+from model_library.countermeasure import ActiveCountermeasure, DEVICE_KEYS, METHODS, applicability, companion_delay
+from model_library.countermeasure.evaluate import evaluate_methods
+from model_library.environment import wind_vector
+from model_library.field_profile import profile_field
+from model_library.forecast import predict_60s
+from model_library.forecast.pilot_preview import predict_pilot
+from model_library.risk import classify
+from model_library.risk.ensemble import DEFAULT_SAMPLES, DEFAULT_SEED, make_samples, run_ensemble
+from model_library.risk.factors import run_factor_analysis
+from model_library.risk.risk_v2 import classify_v2, summarize_ensemble
+from model_library.spatial import build_field_work_route, distance_to_track, ll_to_xy, nearest_on_track_detailed, xy_to_ll
+
+from .countermeasures import ALL_METHOD_ORDER, TIER_TAGS, execute_device, nearest_station
+from .entry.targets import fields
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+@dataclass
+class SandboxSnapshot:
+    """保存某一时刻单架次或候选田块的完整原始精度快照，独立于后续实时时钟推进。"""
+
+    token: str
+    kind: str  # "flight" | "field"
+    session_id: str
+    source_sec: int
+    source_clock: str
+    target_id: str | None
+    flight_id: int | None
+    title: str
+    model_name: str
+    field_code: str
+    field_name: str
+    field_coords: list[list[float]]
+    registered: bool
+    contactable: bool
+    work: Work
+    state: State
+    wind_speed: float
+    wind_bearing: float
+    pilot_delay_sec: float
+    exit_desired_speed: float
+    guide_target_ll: list[float]
+    rail: object
+    stations: list[dict]
+    station: dict | None
+    section_name: str
+    current_dist: float
+    center_track_dist: float | None = None
+    route_track_dist: float | None = None
+
+
+def _adapt_pred_for_canvas(pred: dict, cap_fallback: float = 6.2) -> dict:
+    """补齐前端二维沙盘画布与距轨趋势图所需的兼容字段（sec、minTrackDist、ttcNear 等）。"""
+    samples = [{**s, "sec": s["offsetSec"]} for s in pred["secSamples"]]
+    end_d = pred.get("endDist", samples[-1]["dist"])
+    sat_steps = sum(1 for s in samples if s.get("saturated"))
+    return {
+        "pathLL": pred["pathLL"],
+        "secSamples": samples,
+        "cap": pred.get("cap", cap_fallback),
+        "currentDist": samples[0]["dist"],
+        "minDist": pred["minDist"],
+        "minTrackDist": pred["minDist"],
+        "endDist": end_d,
+        "endTrackDist": end_d,
+        "ttc100": pred.get("ttc100"),
+        "ttcNear": pred.get("ttc100"),
+        "ttc30": pred.get("ttc30"),
+        "ttcRed": pred.get("ttc30"),
+        "saturated": pred.get("saturated", sat_steps > 0),
+        "saturationSeconds": pred.get("saturationSec", float(sat_steps)),
+        "trainConflict": pred.get("trainConflict"),
+        "trainWindow": pred.get("trainWindow"),
+    }
+
+
+def _build_envelope(preds: list[dict]) -> list[dict]:
+    """按第 0..60 秒汇总多条扰动轨迹的距轨最小值、中位数与最大值，供趋势图绘制不确定性色带。"""
+    band = []
+    count = len(preds[0]["secSamples"])
+    for sec in range(count):
+        vals = sorted(p["secSamples"][sec]["dist"] for p in preds)
+        band.append({
+            "sec": sec,
+            "minDist": vals[0],
+            "medianDist": round(float(median(vals)), 1),
+            "maxDist": vals[-1],
+        })
+    return band
+
+
+def _deterministic_method_curves(work: Work, state: State, wind_speed: float, wind_bearing: float,
+                                 sections, trains_by_second: list[list[dict]], rail_trains: list[list[dict]],
+                                 *, source_sec: int, registered: bool, contactable: bool,
+                                 station: dict | None, safe_xy: Vec2, exit_speed: float,
+                                 pilot_delay: float, base_cap: float) -> dict[str, dict]:
+    """为所有可用处置手段生成零扰动基准下的 60 秒确定性轨迹与距轨序列，支持前端零延迟点击切换预览。"""
+    wind_vec = wind_vector(wind_speed, wind_bearing)
+    track_dist = round(distance_to_track(state.position, sections), 1)
+    station_dist = station["distMeters"] if station else None
+    curves: dict[str, dict] = {}
+    for key in ["none", *ALL_METHOD_ORDER, "rail_slow"]:
+        if key not in METHODS:
+            continue
+        spec = METHODS[key]
+        ok, _blocked = applicability(
+            spec,
+            station_dist=station_dist,
+            track_dist=track_dist,
+            registered=registered or contactable,
+            contactable=contactable,
+            has_rail_option=True,
+        )
+        if not ok:
+            continue
+        if key == "none":
+            pred = predict_60s(work, state, wind_vec, sections, trains_by_second, source_sec=source_sec)
+        elif key == "rail_slow":
+            pred = predict_60s(work, state, wind_vec, sections, rail_trains, source_sec=source_sec)
+        elif key == "sms_voice":
+            pred = predict_pilot(work, state, wind_vec, sections, trains_by_second,
+                                 now=source_sec, delay=pilot_delay, goal=safe_xy, speed=exit_speed)
+        else:
+            cm = ActiveCountermeasure.start(
+                key, now=source_sec, rail_dist=track_dist, safe_point=safe_xy,
+                exit_speed=exit_speed, station=station,
+            )
+            pred = predict_60s(work, state, wind_vec, sections, trains_by_second,
+                               source_sec=source_sec, step=cm.prediction_step(source_sec))
+        curves[key] = _adapt_pred_for_canvas(pred, base_cap)
+    return curves
+
+
+class SandboxService:
+    """管理沙盘快照缓存、多模块推演计算、田块画像缓存以及与实时监测页面的双向联动。"""
+
+    def __init__(self, max_snapshots: int = 48):
+        """初始化快照字典、田块画像内存缓存与自增令牌锁。"""
+        self._lock = Lock()
+        self._seq = 0
+        self._trial_seq = 0
+        self._max = max_snapshots
+        self._snapshots: OrderedDict[str, SandboxSnapshot] = OrderedDict()
+        self._field_cache: dict[str, dict] = {}
+        self._local_ranked: dict[str, dict] | None = None
+
+    def _next_token(self, prefix: str = "sb") -> str:
+        """生成单调递增的快照或试算令牌。"""
+        with self._lock:
+            self._seq += 1
+            return f"{prefix}-{self._seq}"
+
+    def _save(self, snap: SandboxSnapshot) -> None:
+        """按最近使用顺序缓存快照，超出上限时淘汰最旧条目。"""
+        with self._lock:
+            self._snapshots[snap.token] = snap
+            if len(self._snapshots) > self._max:
+                self._snapshots.popitem(last=False)
+
+    def _get(self, token: str) -> SandboxSnapshot:
+        """按令牌取出沙盘快照，不存在时抛出明确提示。"""
+        with self._lock:
+            snap = self._snapshots.get(token)
+        if snap is None:
+            raise ValueError("沙盘快照已过期，请重新从实时监测复制或选择候选田块")
+        return snap
+
+    def list_fields(self) -> list[dict]:
+        """返回全部 157 处候选田块的基础元数据，供前端筛选下拉框使用。"""
+        return [
+            {
+                "code": f["code"],
+                "name": f.get("name", f["code"]),
+                "category": f.get("category", "条件关注"),
+                "innerBand": f.get("innerBand", ""),
+                "coords": f["coords"],
+            }
+            for f, _cx, _cy in fields()
+        ]
+
+    def capture_from_monitor(self, monitor, target_id: str | None = None) -> dict:
+        """从实时监测复制指定在飞目标的完整原始精度快照，不改变后台演练状态。"""
+        frame = monitor.snapshot()
+        with monitor._lock:
+            active_map = monitor.world.fleet.active
+            if not active_map:
+                raise ValueError("当前实时监测无在空目标，请先投放目标或切换到候选田块推演")
+            chosen_id = target_id if target_id in active_map else frame["targets"][0]["id"]
+            if (chosen_id, active_map[chosen_id].flight_id) in monitor._lost:
+                raise ValueError(f"目标 {chosen_id} 当前处于信号中断状态，请恢复信号后再复制快照")
+            flight = deepcopy(active_map[chosen_id])
+            rail_copy = deepcopy(monitor.world.rail)
+            wind_spd = float(monitor.world.speed)
+            wind_brg = float(monitor.world.bearing)
+            source_sec = int(monitor.world.clock.seconds)
+            source_clock = monitor.world.clock.label
+            session_id = monitor._session
+            stations = deepcopy(monitor._stations)
+            profile = deepcopy(monitor._labels.get(chosen_id, {}))
+            key = (chosen_id, flight.flight_id)
+            contact = monitor._contacts.get(key, {})
+            contactable = flight.registered or contact.get("state") == "contact"
+
+        sections = rail_copy.track.exposed_sections
+        detail = nearest_on_track_detailed(flight.state.position, sections)
+        sec_name = rail_copy.track.exposed_names[detail["sectionIndex"]]
+        cur_dist = round(detail["distance"], 1)
+        station = nearest_station(flight.state.position, stations)
+        guide_ll = profile.get("guideTargetLL") or xy_to_ll(flight.work.home)
+        token = self._next_token("sb-flight")
+
+        snap = SandboxSnapshot(
+            token=token,
+            kind="flight",
+            session_id=session_id,
+            source_sec=source_sec,
+            source_clock=source_clock,
+            target_id=chosen_id,
+            flight_id=flight.flight_id,
+            title=f"{chosen_id} · {profile.get('title', chosen_id)}",
+            model_name=profile.get("modelName", "多旋翼无人机"),
+            field_code=profile.get("fieldCode", "走廊空域"),
+            field_name=profile.get("fieldName", "临线作业区"),
+            field_coords=profile.get("fieldCoords", []),
+            registered=flight.registered,
+            contactable=contactable,
+            work=flight.work,
+            state=flight.state,
+            wind_speed=wind_spd,
+            wind_bearing=wind_brg,
+            pilot_delay_sec=float(profile.get("pilotDelaySec", 6.0)),
+            exit_desired_speed=float(profile.get("exitDesiredSpeed", 4.6)),
+            guide_target_ll=guide_ll,
+            rail=rail_copy,
+            stations=stations,
+            station=station,
+            section_name=sec_name,
+            current_dist=cur_dist,
+        )
+        self._save(snap)
+        return self._serialize_baseline(snap)
+
+    def capture_field(self, monitor, field_code: str) -> dict:
+        """载入 157 处候选田块之一建立田内植保标准推演快照，读取实时监测当前风场与列车时刻表。"""
+        monitor.snapshot()
+        cand = next((f for f, _x, _y in fields() if f["code"] == field_code), None)
+        if cand is None:
+            raise ValueError(f"未找到编号为 {field_code} 的候选田块")
+        with monitor._lock:
+            rail_copy = deepcopy(monitor.world.rail)
+            wind_spd = float(monitor.world.speed)
+            wind_brg = float(monitor.world.bearing)
+            source_sec = int(monitor.world.clock.seconds)
+            source_clock = monitor.world.clock.label
+            session_id = monitor._session
+            stations = deepcopy(monitor._stations)
+
+        sections = rail_copy.track.exposed_sections
+        route = build_field_work_route(cand["coords"], sections)
+        if not route:
+            raise ValueError(f"田块 {field_code} 边界点不足，无法生成往返作业航线")
+        pts = tuple(ll_to_xy(p) for p in route["waypointsLL"])
+        battery, payload = 35.0, 16.0
+        work = Work("sprayer", pts, battery, payload, 9.2, 30.0, 3.0, home=pts[0])
+        state = State(pts[0], 0, Job("田内往返", battery, payload))
+        detail = nearest_on_track_detailed(state.position, sections)
+        sec_name = rail_copy.track.exposed_names[detail["sectionIndex"]]
+        route_nearest = round(min(distance_to_track(p, sections) for p in pts), 1)
+        station = nearest_station(state.position, stations)
+        token = self._next_token("sb-field")
+
+        snap = SandboxSnapshot(
+            token=token,
+            kind="field",
+            session_id=session_id,
+            source_sec=source_sec,
+            source_clock=source_clock,
+            target_id=None,
+            flight_id=None,
+            title=f"候选田块 {cand['code']} · {cand.get('name', '')}",
+            model_name="T25 农业植保机",
+            field_code=cand["code"],
+            field_name=cand.get("name", cand["code"]),
+            field_coords=cand["coords"],
+            registered=True,
+            contactable=True,
+            work=work,
+            state=state,
+            wind_speed=wind_spd,
+            wind_bearing=wind_brg,
+            pilot_delay_sec=6.0,
+            exit_desired_speed=4.6,
+            guide_target_ll=route["guideTargetLL"],
+            rail=rail_copy,
+            stations=stations,
+            station=station,
+            section_name=sec_name,
+            current_dist=round(detail["distance"], 1),
+            center_track_dist=route["centerTrackDist"],
+            route_track_dist=route_nearest,
+        )
+        self._save(snap)
+        return self._serialize_baseline(snap)
+
+    def _serialize_baseline(self, snap: SandboxSnapshot) -> dict:
+        """将原始精度快照序列化为前端左栏只读状态面板与二维画布所需字段。"""
+        wp_idx = getattr(snap.state, "index", getattr(snap.state, "waypoint_index", 0))
+        pass_no = wp_idx // 2 + 1
+        return {
+            "snapshotToken": snap.token,
+            "kind": snap.kind,
+            "sessionId": snap.session_id,
+            "sourceSec": snap.source_sec,
+            "sourceClock": snap.source_clock,
+            "targetId": snap.target_id,
+            "flightId": snap.flight_id,
+            "title": snap.title,
+            "modelName": snap.model_name,
+            "symbol": snap.work.symbol,
+            "fieldCode": snap.field_code,
+            "fieldName": snap.field_name,
+            "fieldCoords": snap.field_coords,
+            "registered": snap.registered,
+            "contactable": snap.contactable,
+            "battery": snap.state.job.battery,
+            "payload": snap.state.job.payload,
+            "ratedPayload": snap.work.rated_payload,
+            "baseSpeed": snap.work.base_speed,
+            "desiredSpeed": snap.work.speed,
+            "exitDesiredSpeed": snap.exit_desired_speed,
+            "windSpeed": snap.wind_speed,
+            "windBearing": snap.wind_bearing,
+            "pilotDelaySec": snap.pilot_delay_sec,
+            "trainShiftSec": 0.0,
+            "waypointIndex": wp_idx,
+            "jobPhase": snap.state.job.phase,
+            "passLabel": f"{snap.state.job.phase} · 第 {pass_no} 趟",
+            "currentDist": snap.current_dist,
+            "sectionName": snap.section_name,
+            "stationName": snap.station["name"] if snap.station else None,
+            "stationDist": snap.station["distMeters"] if snap.station else None,
+            "startCoord": xy_to_ll(snap.state.position),
+            "waypointsLL": [xy_to_ll(p) for p in snap.work.points],
+            "guideTargetLL": snap.guide_target_ll,
+            "centerTrackDist": snap.center_track_dist,
+            "routeTrackDist": snap.route_track_dist,
+        }
+
+    def analyze(self, snapshot_token: str, *, overrides: dict | None = None,
+                selected_method: str | None = None, samples: int = DEFAULT_SAMPLES,
+                quick_only: bool = False) -> dict:
+        """执行沙盘推演：未改动参数保持原始精度，一次输出 A/B 轨迹、20 次扰动带与四张结论卡片。"""
+        snap = self._get(snapshot_token)
+        ov = overrides or {}
+        # 严格只覆盖前端明确标记用户改动过的字段，其余直接取快照原始浮点值（彻底根治 P01）
+        wind_spd = float(ov["windSpeed"]) if "windSpeed" in ov and ov["windSpeed"] is not None else snap.wind_speed
+        wind_brg = float(ov["windBearing"]) if "windBearing" in ov and ov["windBearing"] is not None else snap.wind_bearing
+        battery = float(ov["battery"]) if "battery" in ov and ov["battery"] is not None else snap.state.job.battery
+        payload = float(ov["payload"]) if "payload" in ov and ov["payload"] is not None else snap.state.job.payload
+        train_shift = float(ov["trainShiftSec"]) if "trainShiftSec" in ov and ov["trainShiftSec"] is not None else 0.0
+        pilot_delay = float(ov["pilotDelaySec"]) if "pilotDelaySec" in ov and ov["pilotDelaySec"] is not None else snap.pilot_delay_sec
+        start_index = int(ov["startIndex"]) if "startIndex" in ov and ov["startIndex"] is not None else None
+
+        battery = min(100.0, max(0.0, battery))
+        payload = min(snap.work.rated_payload, max(0.0, payload))
+        job = replace(snap.state.job, battery=battery, payload=payload)
+        if start_index is not None and 0 <= start_index < len(snap.work.points):
+            state = State(snap.work.points[start_index], start_index, job)
+        else:
+            state = replace(snap.state, job=job)
+        work = replace(snap.work, battery=battery, payload=payload)
+
+        sections = snap.rail.track.exposed_sections
+        base_sec = snap.source_sec
+
+        def shifted_trains(extra_shift: float = 0.0) -> list[list[dict]]:
+            """返回按设定秒数平移列车到段时刻后的未来 61 秒列车位置表（正值代表列车延后，负值代表提前）。"""
+            total_shift = round(train_shift + extra_shift)
+            return [snap.rail.trains_at(max(0, base_sec + offset - total_shift)) for offset in range(61)]
+
+        trains_now = shifted_trains(0.0)
+        rail_slow_copy = deepcopy(snap.rail)
+        rail_slow_copy.restrict(max(0, base_sec - round(train_shift)))
+        rail_slow_trains = [rail_slow_copy.trains_at(max(0, base_sec + offset - round(train_shift)))
+                            for offset in range(61)]
+
+        safe_xy = ll_to_xy(snap.guide_target_ll)
+        station = nearest_station(state.position, snap.stations)
+        station_dist = station["distMeters"] if station else None
+
+        # 1. 零扰动确定性基准预测（与实时监测 predict_60s + classify v1 完全一致）
+        base_pred = predict_60s(work, state, wind_vector(wind_spd, wind_brg), sections, trains_now,
+                                source_sec=base_sec)
+        v1_risk = classify(pred=base_pred, disp={"stage": "idle"}, registered=snap.registered,
+                           sectionName=snap.section_name)
+        sim_a = _adapt_pred_for_canvas(base_pred)
+
+        # 生成全部可用处置方案在当前条件下的 60 秒确定性曲线，前端点任意方案可 0 延迟切换显示
+        method_curves = _deterministic_method_curves(
+            work, state, wind_spd, wind_brg, sections, trains_now, rail_slow_trains,
+            source_sec=base_sec, registered=snap.registered, contactable=snap.contactable,
+            station=station, safe_xy=safe_xy, exit_speed=snap.exit_desired_speed,
+            pilot_delay=pilot_delay, base_cap=sim_a["cap"],
+        )
+
+        if quick_only:
+            chosen_key = selected_method if selected_method in method_curves else (
+                "gps_spoof" if "gps_spoof" in method_curves else "sms_voice")
+            sim_b = method_curves.get(chosen_key, sim_a)
+            return {
+                "quickOnly": True,
+                "baseline": self._serialize_baseline(snap),
+                "effectiveParams": {"windSpeed": wind_spd, "windBearing": wind_brg, "battery": battery,
+                                    "payload": payload, "trainShiftSec": train_shift, "pilotDelaySec": pilot_delay},
+                "selectedMethod": chosen_key,
+                "simA": sim_a,
+                "simB": sim_b,
+                "methodCurves": method_curves,
+                "v1Risk": v1_risk,
+            }
+
+        # 2. 20 次扰动基准推演（第 0 条为零扰动基准）+ 空间/时间/能力三维汇总
+        sample_groups = make_samples(samples, DEFAULT_SEED)
+        ens_preds = run_ensemble(work, state, wind_spd, wind_brg, sections, trains_now,
+                                 source_sec=base_sec, samples=sample_groups)
+        v2_risk = classify_v2(preds=ens_preds, registered=snap.registered, sectionName=snap.section_name,
+                              contactable=snap.contactable)
+        ens_summary = summarize_ensemble(ens_preds)
+        envelope = _build_envelope(ens_preds)
+
+        # 3. 单因素敏感性归因分析（风速、风向、电量、载荷、列车时刻逐个独立扰动比较）
+        factor_res = run_factor_analysis(
+            work, state, wind_spd, wind_brg, sections, trains_now,
+            source_sec=base_sec, n=samples, seed=DEFAULT_SEED,
+            train_shift=lambda d: shifted_trains(d),
+        )
+        max_impact = max((f["impact"] for f in factor_res["factors"]), default=0.0) or 1.0
+        factor_rows = []
+        for idx, fac in enumerate(factor_res["factors"]):
+            worst_trial = max(fac["trials"], key=lambda t: t["impact"])
+            delta = worst_trial["delta"]
+            sign = "+" if delta > 0 else ""
+            unit = {"windSpeed": "m/s", "windBearing": "°", "battery": "%",
+                    "payload": "kg", "trainShift": "s"}.get(fac["key"], "")
+            factor_rows.append({
+                "key": fac["key"],
+                "label": f"{fac['label']} {sign}{delta:g}{unit}",
+                "impact": round(fac["impact"], 3),
+                "barPct": max(8, round(fac["impact"] / max_impact * 100)) if fac["impact"] > 0 else 4,
+                "rankTag": "最大" if idx == 0 and fac["impact"] > 0.02 else "",
+                "text": fac["text"],
+            })
+
+        # 4. 全部处置手段共用同一组 20 个样本进行效果评价与逐级升级推荐
+        eval_res = evaluate_methods(
+            work, state, wind_spd, wind_brg, sections, trains_now,
+            source_sec=base_sec, registered=snap.registered, sectionName=snap.section_name,
+            contactable=snap.contactable, station_dist=station_dist, safe_point=safe_xy,
+            rail_trains=rail_slow_trains, n=samples, seed=DEFAULT_SEED,
+        )
+        rec_key = eval_res["recommended"]
+        # 常态无入带风险（v1 常态且 20 次均未入 100m 带）时默认推荐不干预，避免无风险过度处置
+        if v1_risk["rank"] == 1 and ens_summary["spatial"]["p100"] == 0:
+            rec_key = "none"
+
+        action_rows = []
+        for item in eval_res["results"]:
+            tier = item["tier"]
+            t_tag = "0级" if tier == 0 else ("协同" if item["effect"] == "rail" else TIER_TAGS.get(tier, "一级"))
+            res_cnt = round(item.get("resolveProb", 0.0) * samples) if item["feasible"] else 0
+            action_rows.append({
+                "key": item["key"],
+                "label": item["label"],
+                "tier": tier,
+                "tierTag": t_tag,
+                "effect": item["effect"],
+                "feasible": item["feasible"],
+                "blockedBy": item.get("blockedBy", []),
+                "recommended": item["key"] == rec_key,
+                "resolveCount": res_cnt,
+                "sampleCount": samples,
+                "resolveText": f"{res_cnt}/{samples}" if item["feasible"] else "受限",
+                "clearedMedianSec": round(item["clearedMedianSec"], 1) if item.get("clearedMedianSec") is not None else None,
+                "minDistMedian": round(item["minDistMedian"], 1) if item.get("minDistMedian") is not None else None,
+                "workInterrupted": item.get("workInterrupted", False),
+                "levelAfter": item.get("levelAfter", "—"),
+                "rankAfter": item.get("rankAfter", 4),
+                "hasCurve": item["key"] in method_curves,
+            })
+
+        chosen_key = selected_method if (selected_method and selected_method in method_curves) else (
+            rec_key if rec_key in method_curves else next(iter(method_curves), "none"))
+        sim_b = method_curves.get(chosen_key, sim_a)
+
+        sp = ens_summary["spatial"]
+        tm = ens_summary["time"]
+        n100 = round(sp["p100"] * samples)
+        n30 = round(sp["p30"] * samples)
+        ntrain = round(tm["pTrain"] * samples)
+        rec_row = next((r for r in action_rows if r["key"] == rec_key), None)
+        if rec_key == "none":
+            rec_reason = "20 次扰动推演均未进入 100 m 近轨带，维持常态跟踪即可，无需发射干扰信号。"
+        elif rec_row and rec_row["resolveCount"] >= round(0.8 * samples):
+            rec_reason = (f"在化解比例达八成以上（{rec_row['resolveText']}）的可用手段中响应级别最低（{rec_row['tierTag']}），"
+                          f"符合最小必要干预与逐级升级原则。"
+                          + ("作业会中断。" if rec_row["workInterrupted"] else "不中断原作业。"))
+        elif rec_row:
+            rec_reason = f"当前强风/近距条件下无单一低级手段达八成化解，优先推荐化解率最高的「{rec_row['label']}」（{rec_row['resolveText']}）并建议联动行车限速。"
+        else:
+            rec_reason = "请结合现场射程与联络条件人工选择处置手段。"
+
+        return {
+            "quickOnly": False,
+            "sampleCount": samples,
+            "baseline": self._serialize_baseline(snap),
+            "effectiveParams": {
+                "windSpeed": wind_spd,
+                "windBearing": wind_brg,
+                "battery": battery,
+                "payload": payload,
+                "trainShiftSec": train_shift,
+                "pilotDelaySec": pilot_delay,
+                "startCoord": xy_to_ll(state.position),
+            },
+            "selectedMethod": chosen_key,
+            "simA": sim_a,
+            "simB": sim_b,
+            "methodCurves": method_curves,
+            "envelope": envelope,
+            "ensemblePaths": [p["pathLL"] for p in ens_preds],
+            "cards": {
+                "riskCard": {
+                    "levelKey": v1_risk["levelKey"],
+                    "levelText": v1_risk["levelText"],
+                    "rank": v1_risk["rank"],
+                    "v1Reasons": v1_risk["reasons"],
+                    "v2LevelText": v2_risk["levelText"],
+                    "v2Rank": v2_risk["rank"],
+                    "v2Reasons": v2_risk["reasons"],
+                    "count100": n100,
+                    "count30": n30,
+                    "countTrain": ntrain,
+                    "sampleCount": samples,
+                    "summaryLine": f"{n100}/{samples} 次推演入 100m 近轨带 · {n30}/{samples} 次入 30m 核心区 · 列车交叠 {ntrain}/{samples}",
+                    "confidence": v2_risk["confidence"],
+                },
+                "whyCard": {
+                    "factors": factor_rows,
+                    "headline": factor_rows[0]["text"] if factor_rows and factor_rows[0]["impact"] > 0 else "当前风速、电量与列车时段波动下均保持安全余量。",
+                },
+                "whenCard": {
+                    "baselineTtc100": sim_a["ttc100"],
+                    "baselineTtc30": sim_a["ttc30"],
+                    "ttc100Earliest": sp["ttc100Earliest"],
+                    "ttc100Median": sp["ttc100Median"],
+                    "ttc100Latest": sp["ttc100Latest"],
+                    "ttc30Earliest": sp["ttc30Earliest"],
+                    "dwell100Median": sp["dwell100Median"],
+                },
+                "actionCard": {
+                    "estimateLabel": eval_res["label"],
+                    "recommendedKey": rec_key,
+                    "recommendReason": rec_reason,
+                    "methods": action_rows,
+                },
+            },
+        }
+
+    def _load_local_ranked_fields(self) -> dict[str, dict]:
+        """若本地已生成 data/field_profiles.local.json 批量画像文件，则读取其中的全局排名供界面展示。"""
+        if self._local_ranked is not None:
+            return self._local_ranked
+        path = ROOT / "data" / "field_profiles.local.json"
+        if not path.is_file():
+            self._local_ranked = {}
+            return self._local_ranked
+        try:
+            raw = json.loads(path.read_text(encoding="utf8"))
+            total_eval = raw.get("evaluated", 0)
+            self._local_ranked = {
+                p["code"]: {**p, "evaluatedTotal": total_eval}
+                for p in raw.get("profiles", []) if "code" in p
+            }
+        except Exception:
+            self._local_ranked = {}
+        return self._local_ranked
+
+    def get_field_profile(self, monitor, field_code: str) -> dict:
+        """计算或从缓存读取单个候选田块的多条件网格风险画像（4 风速 × 8 风向 × 2 电量 × 6 出发航段）。"""
+        with self._lock:
+            cached = self._field_cache.get(field_code)
+        if cached is not None:
+            return deepcopy(cached)
+
+        cand = next((f for f, _x, _y in fields() if f["code"] == field_code), None)
+        if cand is None:
+            raise ValueError(f"未找到编号为 {field_code} 的候选田块")
+        with monitor._lock:
+            rail_copy = deepcopy(monitor.world.rail)
+            now = int(monitor.world.clock.seconds)
+
+        sections = rail_copy.track.exposed_sections
+        # 同时纳入“无列车”与“当前列车时刻表”两种时段，真实反映临轨田块的列车交叠比例
+        live_trains = [rail_copy.trains_at(now + offset) for offset in range(61)]
+        train_cases = {"无列车": [[] for _ in range(61)], "有列车过段": live_trains}
+        prof = profile_field(cand, sections, train_cases=train_cases, source_sec=now)
+
+        ranked_map = self._load_local_ranked_fields()
+        if field_code in ranked_map:
+            pre = ranked_map[field_code]
+            if "rank" in pre:
+                prof["rank"] = pre["rank"]
+                prof["evaluatedTotal"] = pre.get("evaluatedTotal")
+
+        with self._lock:
+            self._field_cache[field_code] = deepcopy(prof)
+        return prof
+
+    def handoff_to_monitor(self, monitor, *, snapshot_token: str, mode: str,
+                           selected_method: str, overrides: dict | None = None,
+                           sync_wind: bool = False, confirmed: bool = False) -> dict:
+        """将沙盘推演结果送回实时监测：仅带回虚线轨迹对照、在原架次按现场当前状态执行、或按田块条件试飞新架次。"""
+        analysis = self.analyze(snapshot_token, overrides=overrides, selected_method=selected_method, quick_only=True)
+        snap = self._get(snapshot_token)
+        eff = analysis["effectiveParams"]
+        sim_a = analysis["simA"]
+        sim_b = analysis["simB"]
+        method_key = analysis["selectedMethod"]
+        method_label = METHODS[method_key].label if method_key in METHODS else method_key
+
+        with self._lock:
+            self._trial_seq += 1
+            note_token = self._trial_seq
+
+        note = {
+            "kind": snap.kind,
+            "token": note_token,
+            "fieldCode": snap.field_code,
+            "flightId": snap.flight_id,
+            "targetId": snap.target_id,
+            "sourceClock": snap.source_clock,
+            "sourceSec": snap.source_sec,
+            "windSpeed": eff["windSpeed"],
+            "windBearing": eff["windBearing"],
+            "battery": eff["battery"],
+            "payload": eff["payload"],
+            "delaySec": eff["pilotDelaySec"],
+            "methodKey": method_key,
+            "label": method_label,
+            "a": sim_a["minDist"],
+            "b": sim_b["minDist"],
+            "routeA": sim_a["pathLL"],
+            "routeB": sim_b["pathLL"],
+        }
+
+        if mode == "overlay":
+            monitor.attach_sandbox_note(note)
+            return {"executed": True, "mode": "overlay", "targetId": snap.target_id, "note": note}
+
+        if mode == "spawn_field":
+            if snap.kind != "field":
+                raise ValueError("只有候选田块模式可新增试飞架次")
+            new_id = monitor.spawn_sandbox_field(
+                field_code=snap.field_code,
+                battery=eff["battery"],
+                payload=eff["payload"],
+                start_coord=eff.get("startCoord") or xy_to_ll(snap.state.position),
+                wind_speed=eff["windSpeed"] if sync_wind else None,
+                wind_bearing=eff["windBearing"] if sync_wind else None,
+                note=note,
+            )
+            return {"executed": True, "mode": "spawn_field", "targetId": new_id, "note": note}
+
+        if mode == "execute":
+            if snap.kind != "flight" or not snap.target_id or not snap.flight_id:
+                raise ValueError("当前沙盘对象不是实时监测在飞目标，请使用「仅带回对照」或「试飞加入实时监测」")
+            live_frame = monitor.snapshot()
+            live_target = next((t for t in live_frame["targets"]
+                                if t["id"] == snap.target_id and t["flightId"] == snap.flight_id), None)
+            if live_target is None:
+                raise ValueError(f"原目标 {snap.target_id}（架次 {snap.flight_id}）已离场或结束作业，请重新复制最新目标")
+            if live_target.get("signalLost"):
+                raise ValueError(f"原目标 {snap.target_id} 当前信号中断，无法下发处置")
+
+            elapsed = int(live_frame["worldSec"]) - snap.source_sec
+            wind_diff = (abs(live_frame["wind"]["speed"] - snap.wind_speed) >= 0.2 or
+                         abs(live_frame["wind"]["bearing"] - snap.wind_bearing) >= 3)
+            # 按现场当前真实状态现算所选手段的预计最近距轨
+            live_cm = next((m for m in (live_target.get("countermeasures") or []) if m["key"] == method_key), None)
+            live_min_dist = live_cm["minDist"] if (live_cm and live_cm.get("minDist") is not None) else live_target["prediction"]["minDist"]
+
+            if (elapsed >= 30 or wind_diff) and not confirmed:
+                reasons = []
+                if elapsed >= 30:
+                    reasons.append(f"距快照时刻已过去 {elapsed} 秒")
+                if wind_diff:
+                    reasons.append(f"现场风场变为 {live_frame['wind']['speed']:.1f} m/s · {live_frame['wind']['bearing']}°")
+                return {
+                    "executed": False,
+                    "needsConfirm": True,
+                    "targetId": snap.target_id,
+                    "methodKey": method_key,
+                    "methodLabel": method_label,
+                    "snapshotMinDist": sim_b["minDist"],
+                    "liveMinDist": live_min_dist,
+                    "message": f"现场已变化（{'，'.join(reasons)}），按当前现场状态重算后预计最近距轨由 {sim_b['minDist']} m 变为 {live_min_dist} m，确认继续执行「{method_label}」吗？",
+                }
+
+            if sync_wind:
+                monitor.control(
+                    sessionId=live_frame["sessionId"],
+                    revision=live_frame["revision"],
+                    sourceSec=int(live_frame["sourceSec"]),
+                    action="wind",
+                    speed=eff["windSpeed"],
+                    bearing=eff["windBearing"],
+                )
+                live_frame = monitor.snapshot()
+
+            if method_key == "none":
+                monitor.attach_sandbox_note(note)
+                return {"executed": True, "mode": "execute", "targetId": snap.target_id, "note": note}
+            if method_key == "rail_slow":
+                monitor.respond(
+                    sessionId=live_frame["sessionId"],
+                    revision=live_frame["revision"],
+                    sourceSec=int(live_frame["sourceSec"]),
+                    id=snap.target_id,
+                    flightId=snap.flight_id,
+                    action="rail",
+                )
+            elif method_key == "sms_voice":
+                monitor.respond(
+                    sessionId=live_frame["sessionId"],
+                    revision=live_frame["revision"],
+                    sourceSec=int(live_frame["sourceSec"]),
+                    id=snap.target_id,
+                    flightId=snap.flight_id,
+                    action="notice",
+                    route="divert",
+                )
+            elif method_key in DEVICE_KEYS:
+                monitor.respond(
+                    sessionId=live_frame["sessionId"],
+                    revision=live_frame["revision"],
+                    sourceSec=int(live_frame["sourceSec"]),
+                    id=snap.target_id,
+                    flightId=snap.flight_id,
+                    action="countermeasure",
+                    method=method_key,
+                )
+            else:
+                raise ValueError(f"不支持的现场处置手段：{method_key}")
+
+            monitor.attach_sandbox_note(note)
+            return {"executed": True, "mode": "execute", "targetId": snap.target_id, "note": note}
+
+        raise ValueError(f"未知的沙盘回传模式：{mode}")

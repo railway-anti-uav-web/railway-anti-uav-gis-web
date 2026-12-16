@@ -94,3 +94,21 @@ def spawn(service, category, coord, intent="toward_rail"):
                 base, rated, speed, start)
     title = field["name"] + "新目标" if field else "外部新发现目标"
     return _register(service, field, work, title, model, guide, intent)
+
+
+def spawn_field_trial(service, field_code: str, battery: float, payload: float, start_coord: list[float]) -> str:
+    """按推演沙盘选定的候选田块、电量载荷与起始航点创建一架实时监测演练植保机。"""
+    cand = next((f for f, _x, _y in fields() if f["code"] == field_code), None)
+    if cand is None:
+        raise ValueError(f"未找到候选田块 {field_code}")
+    sections = service.world.rail.track.exposed_sections
+    route = build_field_work_route(cand["coords"], sections)
+    if not route:
+        raise ValueError(f"候选田块 {field_code} 无法生成作业航线")
+    pts = tuple(ll_to_xy(p) for p in route["waypointsLL"])
+    start_xy = ll_to_xy(start_coord) if start_coord else pts[0]
+    work = Work("sprayer", pts, battery, payload, 9.2, 30.0, 3.0, home=start_xy)
+    title = f"{cand.get('name', field_code)}沙盘试飞"
+    name = _register(service, cand, work, title, "T25 农业植保机", route["guideTargetLL"], "field_work")
+    service._labels[name].update(exitDesiredSpeed=4.6, pilotDelaySec=6)
+    return name
