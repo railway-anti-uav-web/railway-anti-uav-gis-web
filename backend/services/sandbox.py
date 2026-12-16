@@ -769,11 +769,15 @@ class SandboxService:
         }
 
     def _load_local_ranked_fields(self) -> dict[str, dict]:
-        """若本地已生成 data/field_profiles.local.json 批量画像文件，则读取其中的全局排名供界面展示。"""
+        """优先读取 data/field_profiles.local.json 或仓库内置 backend/services/entry/field_profiles.json 中的全局排名与精简画像。"""
         if self._local_ranked is not None:
             return self._local_ranked
-        path = ROOT / "data" / "field_profiles.local.json"
-        if not path.is_file():
+        candidates = [
+            ROOT / "data" / "field_profiles.local.json",
+            ROOT / "backend" / "services" / "entry" / "field_profiles.json",
+        ]
+        path = next((p for p in candidates if p.is_file()), None)
+        if path is None:
             self._local_ranked = {}
             return self._local_ranked
         try:
@@ -788,11 +792,18 @@ class SandboxService:
         return self._local_ranked
 
     def get_field_profile(self, monitor, field_code: str) -> dict:
-        """计算或从缓存读取单个候选田块的多条件网格风险画像（4 风速 × 8 风向 × 2 电量 × 6 出发航段）。"""
+        """优先从预生成全局排名画像表秒读；未命中预生成表时现场计算并缓存该候选田块的多条件网格画像。"""
         with self._lock:
             cached = self._field_cache.get(field_code)
         if cached is not None:
             return deepcopy(cached)
+
+        ranked_map = self._load_local_ranked_fields()
+        if field_code in ranked_map and "status" in ranked_map[field_code]:
+            pre_full = deepcopy(ranked_map[field_code])
+            with self._lock:
+                self._field_cache[field_code] = deepcopy(pre_full)
+            return pre_full
 
         cand = next((f for f, _x, _y in fields() if f["code"] == field_code), None)
         if cand is None:

@@ -172,6 +172,7 @@ def profile_field(field: dict, sections, *, conditions: dict | None = None, airc
     worst = min(runs, key=lambda r: r.min_dist)
     result["representative"] = {"windSpeed": worst.wind_speed, "windBearing": worst.wind_bearing,
                                 "battery": worst.battery, "trainCase": worst.train_case,
+                                "startIndex": worst.start_index,
                                 "pass": _pass_label(worst.start_index), "minDist": worst.min_dist,
                                 "ttc100": worst.ttc100, "pathLL": worst.path}
     result["summary"] = _summary_text(result)
