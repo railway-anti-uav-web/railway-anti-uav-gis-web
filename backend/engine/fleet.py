@@ -5,6 +5,7 @@ from typing import Callable
 
 from model_library.common import Motion, State, Vec2, Work
 from model_library.pilot import Response
+from .recovery import Recovery, check_recovery
 from model_library.trajectory import advance_route, initial_state
 
 Step = Callable[[Work, State, Vec2], tuple[State, Motion]]
@@ -20,6 +21,7 @@ class Flight:
     registered: bool = True
     plan_id: str | None = None
     response: Response | None = None
+    recovery: Recovery | None = None
 
     def display(self, target_id: str) -> dict:
         """把内部快照转换为一架飞机在当前秒的可序列化记录，保留计算精度。"""
@@ -33,6 +35,8 @@ class Flight:
             row["disposition"] = self.response.display()
             row["mode"] = ("holding_safe" if self.response.holding is not None else
                            "exiting" if self.response.turn is not None else "working")
+        if self.recovery:
+            row.update(mode=self.recovery.mode, remainingSec=round(self.recovery.remaining, 1))
         return row
 
 
@@ -44,6 +48,8 @@ class Fleet:
         self.active: dict[str, Flight] = {}
         self._serial = 0
         self.step = step
+        self.recovery_sections = None
+        self.drift_limits = {}
 
     def join(self, target_id: str, work: Work, *, registered: bool = True, plan_id: str | None = None) -> int:
         """从任务起飞点入场，活动编号不得覆盖。返回本次架次编号。"""
@@ -76,6 +82,20 @@ class Fleet:
             key = {"id": name, "flightId": flight.flight_id}
             if flight.plan_id is not None:
                 key["planId"] = flight.plan_id
+            # 停留期冻结位置和耗电。回收结束建立新架次，避免把回收位移画成飞行轨迹。
+            if flight.recovery:
+                remaining = flight.recovery.tick()
+                if remaining.remaining > 0:
+                    self.active[name] = replace(flight, recovery=remaining)
+                    continue
+                work = remaining.refill(flight.work)
+                state = initial_state(work)
+                if remaining.mode == "resupply":
+                    state = replace(state, position=flight.state.position)
+                self._serial += 1
+                self.active[name] = Flight(self._serial, work, state, flight.registered, flight.plan_id)
+                changes.append({**key, "action": "relaunch", "newFlightId": self._serial})
+                continue
             response = flight.response
             if response and response.turn is not None:
                 state, updated = response.advance(flight.work, flight.state, wind, now, flight.registered)
@@ -100,6 +120,12 @@ class Fleet:
                 self.active[name] = Flight(self._serial, work, fresh, flight.registered, flight.plan_id)
                 changes.append({**key, "action": "restart", "newFlightId": self._serial})
                 continue
+            if self.recovery_sections:
+                hold = check_recovery(flight, state, self.recovery_sections, self.drift_limits.get(name, 320))
+                if hold:
+                    self.active[name] = replace(flight, state=state, recovery=hold, response=None)
+                    changes.append({**key, "action": "failsafe" if hold.mode == "forced_landed" else "resupply"})
+                    continue
             self.active[name] = replace(flight, state=state)
             if flight.state.job.phase != state.job.phase:
                 changes.append({**key, "action": "phase", "phase": state.job.phase})

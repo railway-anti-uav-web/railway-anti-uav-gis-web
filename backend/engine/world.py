@@ -210,7 +210,7 @@ class World:
             disp = flight.response.display() if flight.response else {"stage": "idle"}
             section = track.exposed_names[pred["secSamples"][0]["sectionIndex"]]
             risk = classify(pred=pred, disp=disp, registered=flight.registered,
-                            sectionName=section)
+                            sectionName=section, isForcedLanded=bool(flight.recovery and flight.recovery.mode == "forced_landed"))
             targets.append({"id": name, "flightId": flight.flight_id, "registered": flight.registered,
                             "resourceSource": "simulation" if flight.registered else "assumed",
                             "prediction": pred, "risk": risk})

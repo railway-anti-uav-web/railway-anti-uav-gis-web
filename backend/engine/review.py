@@ -49,6 +49,9 @@ def project(flight: Flight, now, wind, track, trains, step) -> dict:
     response = flight.response
     if response and response.turn is not None:
         step = response.prediction_step
+    if flight.recovery:
+        from .recovery import stationary_step
+        step = stationary_step
     pred = predict_60s(flight.work, flight.state, wind, track.exposed_sections, trains,
                        source_sec=now, step=step)
     if response and response.can_hold(flight.work, flight.state, wind):
