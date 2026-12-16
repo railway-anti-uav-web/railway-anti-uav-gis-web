@@ -5,7 +5,7 @@
 | 路径 | 直接请求体 | 返回 |
 | --- | --- | --- |
 | GET /monitor/snapshot | 无，首次读取创建同进程共享演练 | [同秒快照](../services/README.md)，含观测、列车、未来 60 秒预测与演练事件，禁止缓存 |
-| POST /monitor/response | sessionId、revision、sourceSec、id、flightId、action | 模拟提醒、回执、转离、返航、通报、行车联动、信号和复工后的新快照 |
+| POST /monitor/response | sessionId、revision、sourceSec、id、flightId、action、可选 route | 模拟提醒、回执、转离、返航、通报、行车联动、信号和复工后的新快照 |
 | POST /monitor/control | 同一会话、版本和时刻，另传 action 及操作参数 | 播放、场景、风、列车和临时目标变更后的新快照 |
 | GET /monitor/history | session 和 second 查询参数 | 该秒最后状态与预测，超出范围时返回 409 |
 | /engine/run | 场景时长、风、路线、计划和定时事件 | 逐秒 frames、变化记录 events 和按需返回的 forecasts |
@@ -73,6 +73,10 @@ POST /api/v1/engine/run 读取 [90 秒输入](../engine/example.json)，操作�
 | request、resolve | 改期传 planId、start、end，回执传 planId 和布尔值 accepted |
 
 ### 计划排程和飞手回应
+
+[监测响应](monitor_routes.py) 的 `notice` 可附带 `route=divert` 或 `route=turn`，分别表示飞手转离、返回起点。未报备目标先发 `verify`，再用 `contact` 或 `unreachable` 录入模拟联系结果。收到提醒后可用 `no_reply` 取消该架次倒计时。录入 `ack` 才能提交实际演练动作 `divert` 或 `turn`。响应中的 `actions` 是当前允许的操作，旧版本、错误架次和越序操作返回 409。
+
+`/monitor/control` 使用 `action=pilot` 和 `enabled` 切换模拟响应。可附带整数 `pilotDelay`（2 至 60 个演练秒），未指定时沿用当前设置或场景原时延。自动模式在总时延的 55% 处四舍五入模拟回执，最早为第 2 秒。到时按请求方案执行，未指定路线的旧客户端沿用转离。服务新建时默认手动。记录按架次隔离，时延是本地演练参数。
 
 [合成请求](../engine/response.json) 仍发到 POST /api/v1/engine/run。可选 launches 最多 100 条，传 planId、id、work 和可选 home。只将已绑定、未起飞、起点不早于 08:15 的当日有效计划加入排程。相同计划不能重复绑定。未绑定的计划仅更新台账。
 

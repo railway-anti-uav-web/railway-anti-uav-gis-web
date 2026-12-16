@@ -86,7 +86,16 @@ class ResponseInput(Version):
 
     id: str = Field(min_length=1, max_length=32)
     flightId: int = Field(gt=0)
-    action: Literal["notice", "ack", "turn", "divert", "report", "rail", "resume", "signal"]
+    action: Literal["notice", "ack", "turn", "divert", "report", "rail", "resume", "signal",
+                    "verify", "contact", "unreachable", "no_reply"]
+    route: Literal["divert", "turn"] | None = None
+
+    @model_validator(mode="after")
+    def check_route(self):
+        """提醒可附带演练方案，不能借其他事件改变已选方案。"""
+        if self.route and self.action != "notice":
+            raise ValueError("只有提醒事件能指定模拟路线")
+        return self
 
 
 @router.post("/response")
@@ -105,6 +114,7 @@ class Control(Version):
     action: Literal["scene", "wind", "dispatch", "delay", "restrict", "speed", "pause",
                     "pilot", "arrivals", "weather", "spawn"]
     enabled: bool | None = None
+    pilotDelay: int | None = Field(default=None, ge=2, le=60)
     multiplier: Literal[1, 2, 5] | None = None
     scene: Literal["gust", "normal", "busy", "clean"] | None = None
     speed: float | None = Field(default=None, ge=0, le=18)
@@ -121,6 +131,8 @@ class Control(Version):
                   "spawn": ["category", "coord"], "dispatch": [], "delay": [], "restrict": []}
         if any(getattr(self, k) is None for k in fields.get(self.action, ["enabled"])):
             raise ValueError("缺少演练参数")
+        if self.pilotDelay is not None and self.action != "pilot":
+            raise ValueError("仅飞手设置可调整响应时延")
         if self.coord and not all(map(isfinite, self.coord)):
             raise ValueError("坐标必须为有限值")
         return self

@@ -28,7 +28,7 @@ class Controls(unittest.TestCase):
         """模拟页面携带当前版本提交一次演练事件。"""
         args = dict(sessionId=self.f["sessionId"], revision=self.f["revision"],
                     sourceSec=int(self.f["worldSec"]), action=action)
-        if action in ("signal", "divert", "notice", "turn", "rail", "report", "resume"):
+        if action in ("signal", "divert", "notice", "ack", "turn", "rail", "report", "resume"):
             self.f = self.sim.respond(**args, id="B", flightId=selected(self.f)["flightId"])
         else:
             self.f = self.sim.control(**args, **params)
@@ -55,6 +55,7 @@ class Controls(unittest.TestCase):
             self.assertEqual(opt["pathLL"][:7], b["prediction"]["pathLL"][:7])
         self.assertNotEqual(options[0]["pathLL"], options[1]["pathLL"])
         self.assertEqual(self.sim.snapshot(), self.f)
+        self.send("pilot", enabled=True)
         self.advance(23)
         self.send("notice")
         self.assertIsNone(selected(self.advance(2))["disposition"]["ackSec"])
@@ -105,6 +106,7 @@ class Controls(unittest.TestCase):
         """已解除目标可创建新架次，离开原台账后旧回执不能再次生效。"""
         self.advance(8)
         self.send("notice")
+        self.send("ack")
         self.send("turn")
         old = selected(self.advance(5))
         self.assertIn("resume", old["response"]["actions"])

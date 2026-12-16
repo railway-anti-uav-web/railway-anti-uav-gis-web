@@ -12,6 +12,7 @@ def freeze(service):
     state = copy(service)
     state._archive = {}
     state._cache = None
+    state._contacts = deepcopy(service._contacts)
     state._reports = service._reports.copy()
     state._due = deepcopy(service._due)
     state._lost = service._lost.copy()
@@ -33,11 +34,11 @@ def freeze(service):
     return state
 
 
-def schedule_response(service, key):
+def schedule_response(service, key, route):
     """沿用场景的飞手响应时延，分别安排确认和改变航线，不自动写入解除。"""
-    delay = service._labels[key[0]]["pilotDelaySec"]
+    delay = service._pilot_delay or service._labels[key[0]].get("pilotDelaySec", 6)
     now = service.world.clock.seconds
-    service._due[key] = {"ack": now + max(2, floor(delay * 0.55 + 0.5)), "turn": now + delay}
+    service._due[key] = {"ack": now + max(2, floor(delay * 0.55 + 0.5)), "turn": now + delay, "route": route}
 
 
 def pilot_step(service):
@@ -58,7 +59,7 @@ def pilot_step(service):
             world.apply("ack", id=name, flightId=number)
         if now >= due["turn"]:
             service._save_before(name)
-            change_route(service, key, flight, "divert")
+            change_route(service, key, flight, due["route"])
 
 
 def change_route(service, key, flight, action):

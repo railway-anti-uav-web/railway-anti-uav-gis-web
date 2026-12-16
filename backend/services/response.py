@@ -1,27 +1,37 @@
 """从当前架次的快照整理模拟处置建议和可执行操作。沿用引擎分级与复核结论。"""
 
 
-def available(registered: bool, record: dict, reported: bool) -> list[str]:
-    """用明确的事件时间判断能否回执、返航。自然远离也会改变阶段，不能据此补写回执。"""
+# 核验和未回应只记录演练员录入的联系结果，不替代报备记录和实际飞行观测。
+CONTACT_EVENTS = {"verify": "已发起人工核验", "contact": "模拟已联系飞手",
+                  "unreachable": "核验未联系上飞手", "no_reply": "模拟飞手未回应"}
+
+
+def available(registered, record, reported, contact=None):
+    """展示和提交用同一组条件。先核对联系人，再提醒、回执、执行，允许迟到的回执。"""
+    contact = contact or {}
     actions = [] if reported else ["report"]
-    if not registered:
-        return actions
+    if not registered and contact.get("state") != "contact":
+        check = ["contact", "unreachable"] if contact.get("state") == "verify" else ["verify"]
+        return check + actions
     if record.get("clearedSec") is not None:
-        return ["resume"]
+        return ["resume"] if registered else actions
     if record["stage"] == "idle":
         return ["notice", *actions]
     if record.get("ackSec") is None:
         actions.insert(0, "ack")
-    if record.get("turnStartSec") is None:
+        if contact.get("noReplySec") is None:
+            actions.insert(1, "no_reply")
+    elif record.get("turnStartSec") is None:
         actions[:0] = ["divert", "turn"]
     return actions
 
 
-def describe(target: dict, reported_at: float | None, now: float) -> dict:
-    """根据当前风险、回执、最近一秒位移和复核结果生成面板内容，保留各事件的独立证据。"""
+def describe(target: dict, reported_at: float | None, now: float, contact=None) -> dict:
+    """把本架次的模拟联系过程、实际航迹与通报分开显示，保留未回应和未转离的情况。"""
+    contact = contact or {}
     record = target["disposition"]
-    known = target["registered"]
-    actions = available(known, record, reported_at is not None)
+    known = target["registered"] or contact.get("state") == "contact"
+    actions = available(target["registered"], record, reported_at is not None, contact)
     notified = record.get("noticeSec")
     ack = record.get("ackSec")
     turn = record.get("turnStartSec")
@@ -29,7 +39,10 @@ def describe(target: dict, reported_at: float | None, now: float) -> dict:
     delta = record.get("deltaDist")
     rank = target["risk"]["rank"]
     if not known:
-        label, advice = "身份待核验", "暂无模拟联系人，先核验身份并跟踪航迹。"
+        label, advice = {
+            "verify": ("核验中", "请录入模拟联系结果，核验期间继续跟踪。"),
+            "unreachable": ("未联系上", "未找到模拟联系人，可重新核验或记录通报。"),
+        }.get(contact.get("state"), ("身份待核验", "尚无模拟联系人，可发起人工核验。"))
     elif record["stage"] == "idle":
         label = "待复核" if notified is not None else "未提醒"
         if notified is not None:
@@ -40,6 +53,8 @@ def describe(target: dict, reported_at: float | None, now: float) -> dict:
             advice = "关注下一次预测，必要时提醒飞手。"
         else:
             advice = "继续观察，当前无需提醒。"
+        if not target["registered"]:
+            label = "已联系 · 未报备"
     elif cleared is not None:
         label, advice = "已解除", "距轨与预测复核通过，继续观察。"
         if turn is None:
@@ -51,16 +66,16 @@ def describe(target: dict, reported_at: float | None, now: float) -> dict:
     elif ack is not None:
         label, advice = "已回执", "飞手已回复，尚未改变航线。"
     else:
-        label = "待回执"
+        label = "未回应" if contact.get("noReplySec") is not None else "待回执"
         advice = f"已等待 {int(now - notified)} 秒，尚未收到回执。"
     if rank == 4 and reported_at is None:
         advice = "建议先模拟通报值守。" + advice
     if notified is not None and record["stage"] != "idle":
-        if ack is None and label != "待回执":
+        if ack is None and label not in ("待回执", "未回应"):
             advice += "未收到回执。"
         if turn is None and cleared is not None:
             advice += "未改变航线。"
         if delta is not None:
             trend = "远离" if delta > 0 else "靠近" if delta < 0 else "距轨不变"
             advice += f" 上一秒{trend}" + (f" {abs(delta):.1f} m。" if delta else "。")
-    return {"actions": actions, "status": label, "advice": advice, "reportedSec": reported_at}
+    return {"contactable": known, "contact": dict(contact), "actions": actions, "status": label, "advice": advice, "reportedSec": reported_at}

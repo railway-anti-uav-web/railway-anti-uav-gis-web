@@ -12,7 +12,7 @@ from backend.engine.clock import START_SECONDS
 
 from model_library.risk import from_observation
 
-from .response import available, describe
+from .response import CONTACT_EVENTS, available, describe
 from .comparison import priority, assess, rail_preview, changed_runs
 from .session import change_route, freeze, pilot_step, schedule_response
 from .entry.targets import sample_free_field, spawn
@@ -23,7 +23,7 @@ def _event(row: dict) -> dict:
     sec = int(row["at"]) + START_SECONDS
     action = row["action"]
     name = row.get("id", "")
-    title = {"failsafe": "模拟保护落地待回收", "resupply": "低电补给", "relaunch": "已补给复飞",
+    title = {**CONTACT_EVENTS, "failsafe": "模拟保护落地待回收", "resupply": "低电补给", "relaunch": "已补给复飞",
              "autoWeather": "模拟分时变风", "wind": "模拟风况变化", "delay": "待进段列车延后", "join": "加入演练",
              "dispatch": "加开模拟列车", "restrict": "模拟班次调整", "resume": "恢复作业",
              "signal": "模拟观测变化", "rail": "模拟行车联动", "risk": "风险变化",
@@ -69,7 +69,10 @@ class Monitor:
         self._lost, self._due, self._routes = {}, {}, {}
         self._carry, self._serial, self._arrival_seed = 0.0, 0, 17
         self._scene = "gust"
-        self._auto_pilot, self._arrivals = True, False
+        # 默认由演练员分别录入回执和实际动作。仅在明确开启后为新提醒安排自动响应。
+        self._auto_pilot, self._arrivals = False, False
+        self._pilot_delay = None
+        self._contacts = {}
         self._observe()
         self._remember()
 
@@ -98,7 +101,7 @@ class Monitor:
                 trail.append(xy_to_ll(flight.state.position))
             trails[key] = trail
         self._trails = trails
-        for values in (self._reports, self._lost, self._previous, self._routes, self._ranks):
+        for values in (self._contacts, self._reports, self._lost, self._previous, self._routes, self._ranks):
             for key in list(values):
                 if key not in trails:
                     values.pop(key)
@@ -147,7 +150,8 @@ class Monitor:
                                                    section, target.get("mode", "working"), True, now, observed)
                 prediction["obsSec"] = observed
             reported, detail = self._reports.get(key, (None, ""))
-            target["response"] = describe(target, reported, now)
+            target["pilotDelaySec"] = self._pilot_delay or target.get("pilotDelaySec", 6)
+            target["response"] = describe(target, reported, now, self._contacts.get(key))
             target["response"]["reportText"] = detail
             result = target["response"]
             result["route"] = self._routes.get(key)
@@ -203,7 +207,7 @@ class Monitor:
         frame.update(paused=source.clock.paused, speedMultiplier=source.clock.multiplier,
                      scenarioKey=self._scene, autoPilotResponse=self._auto_pilot,
                      autoArrivals=self._arrivals, reviewMode=review, lastEventId=source.snapshot()["lastEventId"])
-        frame.update(monitorVersion=2, source="python", sessionId=self._session, sourceSec=now, revision=self._revision,
+        frame.update(monitorVersion=3, pilotDelay=self._pilot_delay, source="python", sessionId=self._session, sourceSec=now, revision=self._revision,
                      events=[_event(e) for e in reversed(self.world.events_after()[-20:])])
         return frame
 
@@ -259,7 +263,8 @@ class Monitor:
         self.world.record_event("rail", id=name, flightId=number, detail=detail)
         return detail
 
-    def respond(self, *, sessionId: str, revision: int, sourceSec: int, id: str, flightId: int, action: str) -> dict:
+    def respond(self, *, sessionId: str, revision: int, sourceSec: int, id: str, flightId: int,
+                action: str, route: str | None = None) -> dict:
         """按目标和架次提交一次操作。回执仅改消息状态，转离和返航才会改动航迹。"""
         with self._lock:
             self._validate(sessionId, revision, sourceSec)
@@ -267,14 +272,25 @@ class Monitor:
             flight = self.world.fleet.require(id, flightId)
             key = (id, flightId)
             record = flight.response.display() if flight.response else {"stage": "idle"}
-            allowed = available(flight.registered, record, key in self._reports)
+            contact = self._contacts.get(key, {})
+            allowed = available(flight.registered, record, key in self._reports, contact)
+            if route is not None and (action != "notice" or route not in ("turn", "divert")):
+                raise ValueError("无效的提醒方案")
             if key in self._lost or flight.recovery:
                 allowed = [a for a in allowed if a == "report"]
             if key not in self._reports or self._reports[key][1] == "仅记录，列车不变":
                 allowed.append("rail")
             if action not in allowed and action != "signal":
                 raise ValueError("当前架次无法执行这项操作，请核对回执和航迹")
-            if action == "signal":
+            if action in CONTACT_EVENTS:
+                # 未报备也可以录入模拟核验结果，但报备、电量、载荷及风险输入保持原值。
+                if action == "no_reply":
+                    self._due.pop(key, None)
+                    self._contacts[key] = dict(contact, noReplySec=now)
+                else:
+                    self._contacts[key] = {"state": action, "checkedSec": now}
+                self.world.record_event(action, id=id, flightId=flightId)
+            elif action == "signal":
                 if key in self._lost:
                     self._lost.pop(key)
                     self._trails[key] = deque([xy_to_ll(flight.state.position)], maxlen=120)
@@ -294,8 +310,10 @@ class Monitor:
                 self._reports[key] = (now, self._rail(id, flightId) if action == "rail" else "仅记录，列车不变")
             else:
                 self.world.apply(action, id=id, flightId=flightId)
-                if action == "notice" and self._auto_pilot:
-                    schedule_response(self, key)
+                if action == "notice":
+                    self._contacts[key] = dict(contact, noReplySec=None, requestedRoute=route)
+                    if self._auto_pilot:
+                        schedule_response(self, key, route or "divert")
                 if action == "resume":
                     new = self.world.fleet.active[id]
                     self._trails.pop(key, None)
@@ -310,6 +328,8 @@ class Monitor:
             if action == "scene":
                 world, events = self._factory(params["scene"])
                 fresh = Monitor(world, events, self._initial_labels.copy(), timer=self._timer, factory=self._factory)
+                # 切换场景保留用户设置，但不把任何旧架次的回执、预计动作和核验结论带过去。
+                fresh._auto_pilot, fresh._pilot_delay = self._auto_pilot, self._pilot_delay
                 fresh._scene = params["scene"]
                 fresh._templates = self._templates
                 fresh._lock = self._lock
@@ -320,6 +340,8 @@ class Monitor:
             elif action == "speed":
                 clock.set_speed(params["multiplier"])
             elif action == "pilot":
+                if "pilotDelay" in params:
+                    self._pilot_delay = params["pilotDelay"]
                 self._auto_pilot = params["enabled"]
                 if not self._auto_pilot:
                     self._due.clear()

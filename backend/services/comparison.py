@@ -17,7 +17,7 @@ def priority(target: dict) -> tuple:
 def destination(flight, profile: dict, action: str) -> dict:
     """转离沿用原场景的独立目标和速度。返航则返回该架次起点，两者不能混用。"""
     if action == "divert":
-        return dict(goal=ll_to_xy(profile["guideTargetLL"]), speed=profile["exitDesiredSpeed"])
+        return dict(goal=ll_to_xy(profile["guideTargetLL"]), speed=profile.get("exitDesiredSpeed", 4.6))
     return dict(goal=flight.work.origin, speed=flight.work.speed)
 
 
@@ -59,7 +59,7 @@ def assess(target: dict, flight, track, trains, wind: dict, now: int, due: dict 
         return
     if flight.recovery:
         return
-    if not target["registered"]:
+    if not result["contactable"]:
         reasons.append("无模拟飞手联系人，不能生成联系回执。")
         return
     if d.get("turnStartSec") is not None or d.get("clearedSec") is not None:
@@ -75,8 +75,11 @@ def assess(target: dict, flight, track, trains, wind: dict, now: int, due: dict 
     result.update(alternatives=options, comparison=best["action"])
     if risk["rank"] >= 2:
         better = _order(best) < _order(p)
-        warning = "仍预计入带。" if best["ttc100"] is not None else "未预计入带。"
-        if not better:
+        warning = ("已在带内，仍需复核。" if best["ttc100"] == 0 else
+                   "仍预计入带。" if best["ttc100"] is not None else "未预计入带。")
+        if p["ttc30"] is not None and best["ttc30"] is not None:
+            warning = "两种试算均未避开核心区。"
+        elif not better:
             warning = "两种假设均未改善结果，需人工复核。"
         result["explanation"] = (f"按 {delay:g} 秒后{best['label']}试算，最近距轨 "
                                  f"{p['minDist']:.1f} → {best['minDist']:.1f} m。{warning}")
