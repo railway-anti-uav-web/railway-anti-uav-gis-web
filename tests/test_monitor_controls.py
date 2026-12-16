@@ -94,7 +94,11 @@ class Controls(unittest.TestCase):
         self.assertNotEqual(selected(self.send("signal"))["position"], old)
         base = self.f["timetable"]
         self.assertEqual(self.send("report")["timetable"], base)
+        preview = selected(self.f)["response"]["railPreview"]
+        self.assertTrue(preview)
         self.assertNotEqual(self.send("rail")["timetable"], base)
+        self.assertEqual(selected(self.f)["response"]["reportText"], "联动 " + "、".join(preview))
+        self.assertIsNone(selected(self.f)["response"]["railPreview"])
         self.assertNotIn("rail", selected(self.f)["response"]["actions"])
 
     def test_resume(self):

@@ -42,9 +42,12 @@ def describe(target: dict, reported_at: float | None, now: float) -> dict:
             advice = "继续观察，当前无需提醒。"
     elif cleared is not None:
         label, advice = "已解除", "距轨与预测复核通过，继续观察。"
+        if turn is None:
+            label, advice = "自行远离", "原航迹已满足解除条件，未执行转离。"
     elif turn is not None:
         label = "到点待复核" if record.get("holdingSec") is not None else "返航复核中"
-        advice = "飞手已改变航线，等待航迹复核。"
+        advice = ("飞手已执行，但实际航迹仍在靠近铁路，风险未解除。"
+                  if delta is not None and delta < 0 else "飞手已改变航线，等待航迹复核。")
     elif ack is not None:
         label, advice = "已回执", "飞手已回复，尚未改变航线。"
     else:

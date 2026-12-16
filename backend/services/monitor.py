@@ -13,7 +13,7 @@ from backend.engine.clock import START_SECONDS
 from model_library.risk import from_observation
 
 from .response import available, describe
-from .comparison import priority, assess
+from .comparison import priority, assess, rail_preview, changed_runs
 from .session import change_route, freeze, pilot_step, schedule_response
 from .entry.targets import sample_free_field, spawn
 
@@ -127,6 +127,7 @@ class Monitor:
             raise RuntimeError("观测与预测不是同一时刻")
         by_id = {(t["id"], t["flightId"]): t for t in forecast["targets"]}
         trains = [source.rail.trains_at(now + t) for t in range(61)]
+        affected = rail_preview(source.rail, now)
         for target in frame["targets"]:
             name = target["id"]
             key = (name, target["flightId"])
@@ -157,6 +158,7 @@ class Monitor:
                 result["actions"] = [] if key in self._reports else ["report"]
             if key not in self._reports or self._reports[key][1] == "仅记录，列车不变":
                 result["actions"].append("rail")
+            result["railPreview"] = affected if "rail" in result["actions"] else None
             assess(target, flight, source.rail.track, trains, frame["wind"], now, result["due"])
             if flight.recovery:
                 label = "已落地 · 待回收" if flight.recovery.mode == "forced_landed" else "低电补给中"
@@ -252,8 +254,7 @@ class Monitor:
         """复用列车模型的车序约束，记录实际受影响的车次，通报记录与班次变更分别留痕。"""
         before = deepcopy(self.world.rail.runs)
         self.world.apply("restrict")
-        affected = [r["code"] for old, r in zip(before, self.world.rail.runs)
-                    if r["entrySec"] != old["entrySec"] or r["speedMps"] != old["speedMps"]]
+        affected = changed_runs(before, self.world.rail.runs)
         detail = "联动 " + "、".join(affected) if affected else "本次无班次变化"
         self.world.record_event("rail", id=name, flightId=number, detail=detail)
         return detail

@@ -171,7 +171,12 @@ window.createMonitorReader = function createMonitorReader() {
     const old = document.querySelector(".leg-prev").parentElement;
     old.hidden = !target.previousPrediction;
     if (target.previousPrediction) old.lastChild.textContent = "变更前 · "+(view.worldSec-target.previousPrediction.computedAtSec)+" 秒前";
-    el("comparisonDetail").hidden = !alt;
+    // 未登记目标不假设飞手会回执，改为展示后端计算的两种模拟通报结果。
+    const preview = r.railPreview;
+    el("comparisonDetail").hidden = !alt && !preview;
+    const report = document.querySelector('[data-pilot-event="report"]');
+    report.className = target.registered ? "btn-chip" : "btn-primary";
+    report.style.order = target.registered ? "" : "-1";
     const list = el("cmPreviewList");
     const lines = r.alternatives.map(item => {
       const button = document.createElement("button");
@@ -182,6 +187,13 @@ window.createMonitorReader = function createMonitorReader() {
       button.textContent = item.label+" · "+item.delay+" s 后响应 · 最近 "+item.minDist+" m · "+when+(item.trainConflict?" · 列车交叠":"");
       return button;
     });
+    if (preview) {
+      const text = document.createElement("div");
+      text.className = "metric-sub";
+      text.textContent = "仅记录通报不改变车次。模拟调整" +
+        (preview.length ? "预计影响 " + preview.join("、") + "。" : "预计无班次变化。");
+      lines.push(text);
+    }
     // 保留按钮节点，防止滚动更新时鼠标按下与松开落在两个不同元素上。
     if (list.innerHTML !== lines.map(node=>node.outerHTML).join("")) list.replaceChildren(...lines);
   }

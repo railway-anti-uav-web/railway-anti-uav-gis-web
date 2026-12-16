@@ -26,6 +26,23 @@ def _order(p: dict) -> tuple:
     return (p["trainConflict"] is not None, p["ttc30"] is not None, p["ttc100"] is not None, -p["minDist"])
 
 
+def rail_preview(rail, now):
+    """只在时刻表副本上试算通报联动，列出有变化的班次，供未登记目标与仅记录方案对照。"""
+    from copy import copy, deepcopy
+
+    trial = copy(rail)
+    trial.runs = deepcopy(rail.runs)
+    trial.restrict(now)
+    return changed_runs(rail.runs, trial.runs)
+
+
+def changed_runs(before, after):
+    """预演和实际提交都按班次号对照，队列插入新车时不会把相邻两车误判为同一车。"""
+    old = {row["code"]: row for row in before}
+    return [row["code"] for row in after if row["code"] not in old or any(
+        row[k] != old[row["code"]][k] for k in ("entrySec", "speedMps"))]
+
+
 def assess(target: dict, flight, track, trains, wind: dict, now: int, due: dict | None) -> None:
     """补齐分级说明和对照数据。没有有效飞手或正在执行转向时不再假设另一次响应。"""
     result, risk, p = target["response"], target["risk"], target["prediction"]
