@@ -399,6 +399,13 @@ window.createCorridorMap = function createCorridorMap(options = {}) {
         }).addTo(layerGroups.trajectories);
       }
 
+      // 后端模拟对照使用与局部图相同的绿色虚线，只绘制当前选中架次的副本航迹。
+      if (isSel && options.readOnly && t.prediction?.cooperative?.pathLL?.length > 1) {
+        L.polyline(t.prediction.cooperative.pathLL, {
+          color: "#36d39e", weight: 2.5, dashArray: "5 5", opacity: 0.9, interactive: false
+        }).addTo(layerGroups.trajectories);
+      }
+
       // 最新滚动 60 秒预测轨迹（虚线）
       if (t.prediction?.pathLL?.length > 1) {
         L.polyline(t.prediction.pathLL, {

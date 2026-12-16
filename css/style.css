@@ -1855,3 +1855,13 @@ button:disabled {
 
 /* 多机靠近时让地图保留编号，选中或悬停时再展开距离，避免压住其他目标。 */
 .uav-div-icon:not(:hover):not(:focus) .uav-marker-root:not(.is-selected) .uav-callout{display:none}
+
+
+/* 仅调整后端演练的长标签与对照区，双击文件时原布局不变。 */
+.python-monitor #responseCard #pilotActions {grid-template-columns:repeat(2,minmax(0,1fr))}
+.python-monitor .trend-chart-header,.python-monitor .trend-legend-inline {flex-wrap:wrap;row-gap:4px}
+.python-monitor .trend-legend-inline {font-size:11px;white-space:nowrap;gap:5px}
+.python-monitor #cmPreviewList button {white-space:normal;text-align:left;padding:8px;line-height:1.5}
+.python-monitor #cmPreviewList button.is-active {border-color:#36d39e;color:#67f6c3}
+.python-monitor #forecastDetail .trend-chart-box {margin:6px 0}
+.python-monitor #responseCard .advice-box {font-size:12px;line-height:1.5}

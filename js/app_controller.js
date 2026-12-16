@@ -11,9 +11,9 @@
   const candidateFields = window.CANDIDATE_FIELDS || [];
 
   // 1. 启动无限连续实时监测世界
-  // 只读入口不实例化网页时钟，即使后端离线也不会偷偷换回本地演练。
-  const readOnly = location.protocol !== "file:" && location.pathname === "/monitor";
-  const world = readOnly ? window.createMonitorReader() : window.createRealtimeWorld({
+  // 后端入口不实例化网页时钟，即使后端离线也不会偷偷换回本地演练。
+  const backendMode = location.protocol !== "file:" && location.pathname === "/monitor";
+  const world = backendMode ? window.createMonitorReader() : window.createRealtimeWorld({
     geo,
     engine: physics,
     candidateFields
@@ -28,7 +28,7 @@
 
   // 2. 初始化走廊全局 GIS 地图与左下联动 250 m 局部预测窗
   const corridorMap = window.createCorridorMap({
-    readOnly, initialTiles: readOnly ? "offline" : "online",
+    readOnly: backendMode, initialTiles: backendMode ? "offline" : "online",
     onSelectTarget(targetId) {
       world.selectTarget(targetId);
     },
@@ -90,7 +90,7 @@
 
   // 3. 顶部主工作区导航切换
   function switchPage(pageKey) {
-    if (readOnly && pageKey !== "monitor") return;
+    if (backendMode && pageKey !== "monitor") return;
     activePage = pageKey;
     document.querySelectorAll(".nav-tab").forEach(btn => {
       btn.classList.toggle("is-active", btn.dataset.page === pageKey);
@@ -117,6 +117,7 @@
 
   // 4. 顶栏时钟、暂停/继续、倍速、图层菜单与地图维护交互
   document.getElementById("btnPlayPause").addEventListener("click", () => {
+    if (backendMode) return world.togglePaused();
     if (world.getViewFrame().reviewMode) {
       world.exitReviewToLive();
       world.setPaused(false);
@@ -370,7 +371,7 @@
 
   // 右下事件流：点击事件回看当时快照（后台实时世界继续运行）
   delegatePress("monitorEventList", "[data-seek-sec]", item => {
-    if (readOnly) return;
+    if (backendMode) return world.seekHistorySnapshot(Number(item.dataset.seekSec), item.dataset.seekTarget);
     const tid = item.getAttribute("data-seek-target");
     if (tid) world.selectTarget(tid);
     world.seekHistorySnapshot(Number(item.getAttribute("data-seek-sec")));
@@ -438,7 +439,7 @@
     document.getElementById("clockDisplay").textContent = frame.clock;
     document.getElementById("topWindText").textContent = `${frame.wind.speed.toFixed(1)} m/s · ${frame.wind.bearingText}`;
 
-    if (readOnly) return;
+    if (backendMode) return world.syncControls(frame);
     const pill = document.getElementById("liveStatusPill");
     const btnPP = document.getElementById("btnPlayPause");
     pill.classList.remove("is-paused", "is-review");
@@ -461,7 +462,7 @@
     for(const id of ["autoWeather","autoArrivals"]) {
       const input=document.getElementById(id);
       input.checked=!!frame[id];
-      input.disabled=readOnly || frame.reviewMode;
+      input.disabled=!!frame.reviewMode || (backendMode && world.unavailable());
     }
     // (1) 走廊 HUD 态势统计
     const alertCount = frame.targets.filter(t => t.risk?.rank >= 3).length;
@@ -469,7 +470,7 @@
     const alertEl = document.getElementById("hudAlertCount");
     alertEl.textContent = `${alertCount} 架`;
     alertEl.className = `hud-val ${alertCount > 0 ? "tone-high" : "tone-normal"}`;
-    document.getElementById("hudPlanCount").textContent = readOnly ? "未接入" : `${frame.plans.length} 项`;
+    document.getElementById("hudPlanCount").textContent = backendMode ? "未接入" : `${frame.plans.length} 项`;
 
     document.getElementById("trainTimes").textContent="待进段 · "+frame.timetable.map(r=>r.code+" "+r.clock).join(" / ");
     const firstTrain = frame.trains[0];
@@ -511,7 +512,7 @@
 
     // (4) 全局走廊地图与左下 250 m 局部预测窗渲染
     corridorMap.renderFrame(frame);
-    if (!readOnly) renderTrialOverlay(frame);
+    if (!backendMode) renderTrialOverlay(frame);
     closeupView.render(frame);
 
     // (5) 右侧在空目标优先级队列
@@ -547,7 +548,7 @@
                   <span>${t.title}</span>
                   <span class="risk-pill ${riskToneClass(levelKey)}">${t.risk?.levelText || "常态"}</span>
                 </div>
-                <div class="t-sub-line">${t.registered ? (readOnly ? "模拟登记" : `${t.pilotName} · ${t.planCode}`) : "身份待核验"} · ${subTtc}</div>
+                <div class="t-sub-line">${t.registered ? (backendMode ? "模拟登记" : `${t.pilotName} · ${t.planCode}`) : "身份待核验"} · ${subTtc}</div>
               </div>
               <div class="t-right">
                 <span class="t-dist ${riskToneClass(levelKey)}">${curDist.toFixed(0)} m ${arrow}</span>
@@ -593,7 +594,7 @@
   function renderSelectedTargetPanel(frame, target) {
     document.getElementById("selectedTargetCard").hidden = !target;
     document.getElementById("responseCard").hidden = !target;
-    document.getElementById("btnSendToSandbox").disabled = readOnly || frame.reviewMode || !canCompare(target);
+    document.getElementById("btnSendToSandbox").disabled = backendMode || frame.reviewMode || !canCompare(target);
     const closeupBadge = document.getElementById("closeupRiskBadge");
     const closeupTitle = document.getElementById("closeupTitle");
 
@@ -628,7 +629,7 @@
     const batText = obs.battery !== null ? `电量 ${obs.battery.toFixed(1)}%` : "电量 未知";
     const loadLabel = target.symbol === "sprayer" ? "药液" : "载荷";
     const loadText = obs.payload !== null ? `${loadLabel} ${obs.payload.toFixed(1)} kg` : "载荷 未知";
-    const idText = target.registered ? (readOnly ? "模拟登记" : `${target.pilotName}（${target.planCode}）`) : "身份待核验";
+    const idText = target.registered ? (backendMode ? "模拟登记" : `${target.pilotName}（${target.planCode}）`) : "身份待核验";
     document.getElementById("detailMetaLine").textContent = `${target.modelName} · ${idText} · ${batText} · ${loadText}`;
 
     // 沙盘原时刻和当前滚动预测分列显示，目标切换时只读该架次的试算。
@@ -680,12 +681,13 @@
     // 渲染未来 60 秒距离趋势曲线
     if(document.getElementById("forecastDetail").open) window.CloseupGraphics.renderDistanceTrendChart(distanceTrendCanvas, target);
 
-    // 只读模式展示后端实际返回的分级依据，不生成前端处置建议或按钮。
-    if (readOnly) {
+    // 后端模式使用整帧中的处置建议及可用事件，跳过本地脚本的操作流程。
+    if (backendMode) {
+      world.renderResponse(target);
       const list = document.getElementById("riskReasonList");
       // 首条已在摘要展示，展开区只补充其余原因。
-      list.hidden = risk.reasons.length < 2;
-      list.replaceChildren(...risk.reasons.slice(1).map(text => {
+      list.hidden = risk.reasons.length < 2 && !target.response.factors.length;
+      list.replaceChildren(...[...risk.reasons.slice(1), ...target.response.factors].map(text => {
         const item = document.createElement("li");
         item.textContent = text;
         return item;
@@ -801,7 +803,7 @@
 
   // =========================================================================
   // Python 模式在此结束初始化，避开后续沙盘、计划和本地动画时钟的启动代码。
-  if (readOnly) {
+  if (backendMode) {
     world.start(frame => {
       renderTopbar(frame);
       renderMonitorWorkspace(frame);

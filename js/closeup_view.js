@@ -490,7 +490,7 @@ window.CloseupGraphics = (function () {
         drawPathLL(ctx, target.previousPrediction.pathLL, w, h, view, "rgba(186, 156, 235, 0.80)", 2.0, [3, 5]);
       }
 
-      if (target.risk?.rank >= 3 && target.prediction?.cooperative?.pathLL?.length > 1 && target.disposition?.stage !== "cleared") {
+      if ((target.response?.comparison || target.risk?.rank >= 3) && target.prediction?.cooperative?.pathLL?.length > 1 && target.disposition?.stage !== "cleared") {
         drawPathLL(ctx, target.prediction.cooperative.pathLL, w, h, view, "rgba(54, 211, 158, 0.82)", 2.2, [5, 5]);
       }
 
@@ -822,7 +822,7 @@ window.CloseupGraphics = (function () {
     }
 
     // 5. 绘制劝离退避参考距离曲线（绿色虚线，当存在近轨风险时清晰展示干预效果）
-    if (target.risk?.rank >= 3 && coopSamples.length > 1 && target.disposition?.stage !== "cleared") {
+    if ((target.response?.comparison || target.risk?.rank >= 3) && coopSamples.length > 1 && target.disposition?.stage !== "cleared") {
       ctx.save();
       ctx.setLineDash([5, 4]);
       ctx.strokeStyle = "#36d39e";

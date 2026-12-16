@@ -319,6 +319,17 @@
             <button type="button" class="btn-primary" id="btnActionNotice">执行推荐处置</button>
             <button type="button" class="btn-warn" id="btnActionRailDuty">列车限速 / 通报行车</button>
           </div>
+          <!-- Python 监测入口只提交模拟事件。原文件入口继续使用上方原有按钮。 -->
+          <div class="action-btn-row" id="pilotActions" hidden>
+            <button type="button" class="btn-primary" data-pilot-event="notice">模拟提醒飞手</button>
+            <button type="button" class="btn-primary" data-pilot-event="ack">模拟飞手回执</button>
+            <button type="button" class="btn-primary" data-pilot-event="divert">模拟飞手转离</button>
+            <button type="button" class="btn-chip" data-pilot-event="turn">模拟返航至起点</button>
+            <button type="button" class="btn-chip" data-pilot-event="resume">换电恢复作业</button>
+            <button type="button" class="btn-warn" data-pilot-event="rail">模拟通报并调整列车</button>
+            <button type="button" class="btn-warn" data-pilot-event="report">仅记录通报</button>
+          </div>
+          <div id="pilotMessage" class="metric-sub" role="status" hidden></div>
           <div class="verify-stepper" id="verifyStepper">
             <div class="v-step" data-vstep="notice">1. 手段下发</div>
             <div class="v-step" data-vstep="ack">2. 锁定/回执</div>

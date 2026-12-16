@@ -4,7 +4,7 @@
 
 [阶段进度](03_阶段进度与修改清单.md) · [三个界面分工](02_三个界面分工与数据流.md) · [模型索引](../model_library/README.md)
 
-**本地文件和后端网页有两个入口。** 双击 index.html 使用原 JS。启动后端后访问 [/monitor](http://127.0.0.1:8000/monitor)，由 Python 推进时间，网页只读显示。详见 [5.1 服务说明](../backend/services/README.md)。
+**本地文件和后端网页有两个入口。** 双击 index.html 使用原 JS。启动后端后访问 [/monitor](http://127.0.0.1:8000/monitor)，由 Python 推进时间，网页显示快照并提交演练输入。详见 [5.1 服务说明](../backend/services/README.md)。
 
 ## 1. 原有代码去哪里了
 

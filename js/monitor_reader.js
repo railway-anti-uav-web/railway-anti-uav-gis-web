@@ -1,133 +1,330 @@
-// 只读监测的数据入口。浏览器只保留最后一帧与本地选中项，不创建或推进演练世界。
+// Python 演练的页面适配器。操作和时钟都交给后端，浏览器只选择目标、对照曲线与回看时刻。
 window.createMonitorReader = function createMonitorReader() {
-  let current = null;
-  let chosen = null;
-  let redraw;
-  let lastProgress = 0;
-  let stopped = false;
-  let timer, watchdog, pending;
-  let generation = 0;
-  const byId = id => document.getElementById(id);
+  const el = id => document.getElementById(id);
+  const all = selector => [...document.querySelectorAll(selector)];
+  const controls = "#externalDrawer button, #externalDrawer input, #externalDrawer select, .speed-btn, #topWindChip";
+  let live, view, chosen, comparison, redraw, timer, watchdog, request, historyRequest;
+  let stopped = false, offline = true, sending = false, generation = 0, progress = 0;
+  const unavailable = () => offline || sending || !live || !!view?.reviewMode;
+  const selected = () => view?.targets.find(t => t.id === view.selectedTargetId);
 
-  // 将连接状态与模型风险分开显示，失联时保留最后一个有效时刻供核对。
-  function status(text, stale = false) {
-    const pill = byId("liveStatusPill");
-    pill.textContent = text;
-    pill.classList.toggle("is-paused", stale);
-    pill.title = current ? "Python 模拟演练 · 最后有效帧 " + current.clock : "正在等待后端首帧";
+  // 所有按钮按当前窗口实际可用的操作启用。回看、断线或请求未完成时不允许写入。
+  function lock() {
+    const locked = unavailable();
+    const t = selected(), actions = t?.response.actions || [];
+    for (const node of all(controls)) node.disabled = locked;
+    for (const node of all("[data-pilot-event]")) node.disabled = locked || node.hidden;
+    el("btnPlayPause").disabled = !view?.reviewMode && locked;
+    el("btnToggleSignal").disabled = locked || !t;
+    el("btnSimPilotAck").disabled = locked || !actions.includes("ack");
+    el("btnSimPilotTurn").disabled = locked || !actions.includes("divert");
+    el("btnToggleSignal").textContent = t?.signalLost ? "恢复选中机信号" : "中断选中机信号";
   }
 
-  // 只开放查看、选机、地图图层和局部缩放。隐藏旧版静态示例值，避免首次连接失败时误读。
+  // 网络状态、暂停和回看使用同一顶栏标记。暂停仍定期向后端确认连接。
+  function status(text, stale=false) {
+    offline = stale;
+    const pill = el("liveStatusPill");
+    pill.textContent = text || (view?.reviewMode ? "历史回看" : live?.paused ? "已暂停" : "后端运行");
+    pill.classList.toggle("is-paused", stale || !!live?.paused);
+    pill.classList.toggle("is-review", !!view?.reviewMode);
+    pill.title = live ? "模拟演练 · 最后有效帧 " + live.clock : "等待 Python 首帧";
+    lock();
+  }
+
+  // 保留原版布局，替换监测页操作入口，旧文件入口完全不调用此函数。
   function configure() {
-    document.querySelector(".brand-section").textContent = "三河站—大杨家坳段 · Python 模拟演练 · 只读";
-    for (const control of document.querySelectorAll(
-      ".nav-tab:not([data-page=monitor]), #btnPlayPause, .speed-btn, #topWindChip, #externalDrawer button, " +
-      "#externalDrawer input, #externalDrawer select, #btnSendToSandbox, #manualTrain")) {
-      control.disabled = true;
-      control.title = "后端只读模式，操作功能请使用本地 index.html";
+    document.querySelector(".brand-section").textContent = "三河站—大杨家坳段 · Python 模拟演练";
+    for (const node of all(".nav-tab:not([data-page=monitor]), #btnSendToSandbox")) {
+      node.disabled = true;
+      node.title = "该工作区请使用本地 index.html";
     }
-    for (const selector of [".action-btn-row", "#verifyStepper", "#comparisonDetail", "#manualTrain",
-      "#responseTierBadge", "#adviceSummaryBox", ".leg-prev", ".leg-coop"]) {
-      const element = document.querySelector(selector);
-      if (element) (element.closest(".leg-item") || element).hidden = true;
-    }
-    document.querySelector("#responseCard .tier-header-group strong").textContent = "风险判断";
-    document.querySelector(".events-card summary").textContent = "演练事件记录";
-    document.querySelector(".drawer-toggle strong").textContent = "后端模拟演练";
-    byId("drawerChevron").textContent = "只读";
-    byId("verifyStatusPill").textContent = "Python · 规则一版";
-    byId("forecastDetail").open = true;
-    document.querySelector(".trend-legend-inline").textContent = "当前预测 · 列车过段窗";
+    document.querySelector("#responseCard .action-btn-row").hidden = true;
+    el("chkAutoEscalate").closest("label").hidden = true;
+    el("selectSpawnIntent").hidden = true;
+    el("autoArrivals").parentElement.lastChild.textContent = " 临时旅拍机 · 每 45 秒模拟进场";
+    el("comparisonDetail").querySelector("summary").textContent = "对照两种飞手响应 · 点击切换曲线";
+    el("pilotActions").onclick = e => {
+      const action = e.target.closest("[data-pilot-event]")?.dataset.pilotEvent;
+      if (action) respond(action);
+    };
+    el("cmPreviewList").onclick = e => {
+      const action = e.target.closest("[data-compare]")?.dataset.compare;
+      if (action && selected()) {
+        comparison = {action, flightId:selected().flightId};
+        show(view);
+      }
+    };
+    const detail = el("forecastDetail");
+    detail.open = true;
+    // 先呈现两条曲线，再列出推算依据。只移动后端页面中的现有节点。
+    const box = detail.querySelector(".trend-chart-box");
+    detail.querySelector("summary").after(box);
+    box.querySelector(".trend-chart-header > span").textContent = "60 秒距轨预测";
+    document.body.classList.add("python-monitor");
     document.querySelector('input[name="baseTileMode"][value="offline"]').checked = true;
-    for (const id of ["clockDisplay", "topWindText", "navAirborneCount", "hudAirborneCount", "hudAlertCount",
-      "hudPlanCount", "hudTrainText", "drawerSummaryText", "closeupTitle", "closeupRiskBadge",
-      "sysRecommendTag", "userViewingTag", "trainTimes"]) byId(id).textContent = "—";
-    for (const id of ["selectedTargetCard", "responseCard"]) byId(id).hidden = true;
-    status("正在连接");
+    for (const id of ["clockDisplay","topWindText","navAirborneCount","hudAirborneCount","hudAlertCount",
+       "hudPlanCount","hudTrainText","drawerSummaryText","closeupTitle","closeupRiskBadge",
+       "sysRecommendTag","userViewingTag","trainTimes"]) el(id).textContent = "—";
+    for (const id of ["selectedTargetCard","responseCard"]) el(id).hidden = true;
+    status("正在连接",true);
   }
 
-  // 一帧中目标、航迹和预测必须同源同秒。缺帧时不允许拼接旧目标或换回 JS 计算。
-  function accept(frame) {
-    if (frame.source !== "python" || !frame.sessionId || !Number.isInteger(frame.worldSec) ||
-        frame.worldSec !== frame.sourceSec || !Array.isArray(frame.targets) ||
-        !Array.isArray(frame.trains) || !Array.isArray(frame.timetable) || !Array.isArray(frame.events)) {
-      throw new Error("监测帧格式错误");
+  // 一次性切换同秒的地图、局部窗、右侧队列与曲线，不把手选对照方案写回服务器。
+  function show(frame) {
+    view = frame;
+    const active = frame.targets.find(t => t.id === chosen?.id && t.flightId === chosen.flightId);
+    const t = active || frame.targets[0];
+    if (!active && !frame.reviewMode) chosen = null;
+    frame.selectedTargetId = t?.id || null;
+    frame.wind.bearingText = "吹向 " + frame.wind.bearing + "°";
+    if (t) {
+      const r = t.response;
+      const key = comparison?.flightId === t.flightId ? comparison.action : r.comparison;
+      t.prediction.cooperative = r.alternatives.find(a => a.action === key) || r.alternatives[0];
     }
-    const sameSession = frame.sessionId === current?.sessionId;
-    if (sameSession && frame.worldSec <= current.worldSec) return;
-    for (const target of frame.targets) {
-      const p = target.prediction;
-      if (target.lastObservation?.sec !== frame.worldSec || p?.computedAtSec !== frame.worldSec ||
-          p.obsSec !== frame.worldSec || p.secSamples?.length !== 61 || !target.risk?.reasons?.length) {
-        throw new Error("观测和预测时刻不一致");
+    redraw(frame);
+    lock();
+  }
+
+  // 根据服务端时间同步控件，其他浏览器改动暂停、倍速和自动回执时本页也会更新。
+  function syncControls(frame) {
+    el("btnPlayPause").textContent = frame.reviewMode ? "返回实时" : frame.paused ? "继续" : "暂停";
+    for (const b of all(".speed-btn")) b.classList.toggle("is-active", +b.dataset.speed === frame.speedMultiplier);
+    el("chkAutoPilotResp").checked = frame.autoPilotResponse;
+    el("manualTrain").hidden = false;
+  }
+
+  // 接收同秒的新版本，拒绝过期帧。断联目标使用最后观测秒，预测来源仍为当前秒。
+  function accept(frame) {
+    if (frame.source !== "python" || !frame.sessionId || !Number.isInteger(frame.revision) ||
+        frame.sourceSec !== frame.worldSec) throw new Error("版本不匹配");
+    for (const t of frame.targets) {
+      const p = t.prediction;
+      if ((!t.signalLost && t.lastObservation.sec !== frame.worldSec) || p.obsSec !== t.lastObservation.sec ||
+          p.computedAtSec !== frame.worldSec || p.secSamples.length !== 61 || !t.response?.alternatives) {
+        throw new Error("版本不匹配");
       }
     }
-    if (!sameSession) chosen = null;
-    const selected = frame.targets.find(t => t.id === chosen?.id && t.flightId === chosen.flightId);
-    if (!selected) chosen = null;
-    frame.selectedTargetId = selected?.id ?? frame.targets[0]?.id ?? null;
-    frame.wind.bearingText = "吹向 " + frame.wind.bearing + "°";
-    redraw(frame);
-    current = frame;
-    lastProgress = performance.now();
-    status("后端只读");
+    const same = frame.sessionId === live?.sessionId;
+    if (same && (frame.worldSec < live.worldSec ||
+        (frame.worldSec === live.worldSec && frame.revision <= live.revision))) {
+      if (frame.paused) progress = performance.now();
+      if (performance.now() - progress < 4000) status();
+      return;
+    }
+    if (!same) {
+      comparison = chosen = null;
+      historyRequest?.abort();
+    }
+    live = frame;
+    progress = performance.now();
+    if (!same || !view?.reviewMode) show(frame);
+    else el("reviewClockText").textContent = "回看 " + view.clock + " ｜ 现场 " + live.clock;
+    status();
   }
 
-  // 串行查询避免响应乱序。服务不可用或同一秒长时间不变时停止更新显示，并自动尝试重连。
-  async function poll() {
+  // 原有响应建议、分级标签、已发生的步骤和两条试算曲线共用当前选中架次。
+  function renderResponse(target) {
+    const r = target.response, d = target.disposition, p = target.prediction;
+    const tier = el("responseTierBadge");
+    tier.textContent = r.tier ? "建议 " + r.tier + " 级" : "常态跟踪";
+    tier.className = "tier-badge tier-" + r.tier;
+    el("verifyStatusPill").textContent = r.status;
+    el("verifyStatusPill").title = "当前风险与响应级别分别计算，试算不改变飞机位置";
+    const waiting = r.due ? "自动转离倒计时 " + Math.max(0,r.due.turn-view.worldSec) + " s。" : "";
+    const displayed = p.cooperative;
+    const comparisonText = displayed && displayed.action !== r.comparison
+      ? "当前对照"+displayed.label+"，最近距轨 "+p.minDist+" → "+displayed.minDist+" m。"+
+        (displayed.ttc100==null?"未预计入带。":"仍预计入带。")
+      : r.explanation;
+    el("adviceSummaryBox").textContent = [r.advice,waiting,comparisonText,r.reportText].filter(Boolean).join(" ");
+    el("pilotActions").hidden = !r.actions.length || view.reviewMode;
+    for (const button of all("[data-pilot-event]")) button.hidden = !r.actions.includes(button.dataset.pilotEvent);
+    el("verifyStepper").hidden = !target.registered || d.stage === "idle" || target.signalLost;
+    const count = d.recedingStreak || 0;
+    const steps = [["提醒",d.noticeSec!=null],["回执",d.ackSec!=null],["复核 "+count+"/3",count===3],["解除",d.clearedSec!=null]];
+    el("verifyStepper").querySelectorAll(".v-step").forEach((node,i)=>{
+      node.textContent = steps[i][0];
+      node.classList.toggle("is-done",steps[i][1]);
+      node.classList.toggle("is-active",i===2 && count<3);
+    });
+    el("activeJob").textContent = [target.lastObservation.jobLabel,
+      target.signalLost ? "最后观测 · "+(view.worldSec-target.lastObservation.sec)+" 秒前" :
+      d.noticeSec!=null && d.stage!=="idle" && (d.ackSec==null?"未回执":"已回执")].filter(Boolean).join(" · ");
+    const alt = p.cooperative;
+    const legend = document.querySelector(".trend-legend-inline");
+    legend.replaceChildren();
+    for (const [cls,label] of [["dot-cyan","当前预测"],["dot-green",alt?.label],["dot-train","列车过段窗"]]) {
+      if (!label) continue;
+      const dot = document.createElement("i");
+      dot.className = cls;
+      if (cls==="dot-cyan" && target.risk.rank>=3) dot.style.background = target.risk.rank===4 ? "#ff5a67" : "#ff9f43";
+      legend.append(dot,label);
+    }
+    const key = document.querySelector(".leg-coop").parentElement;
+    key.hidden = !alt;
+    key.lastChild.textContent = alt?.label || "";
+    const old = document.querySelector(".leg-prev").parentElement;
+    old.hidden = !target.previousPrediction;
+    if (target.previousPrediction) old.lastChild.textContent = "变更前 · "+(view.worldSec-target.previousPrediction.computedAtSec)+" 秒前";
+    el("comparisonDetail").hidden = !alt;
+    const list = el("cmPreviewList");
+    const lines = r.alternatives.map(item => {
+      const button = document.createElement("button");
+      button.type="button";
+      button.className="btn-chip"+(item===alt?" is-active":"");
+      button.dataset.compare=item.action;
+      const when = item.ttc100 == null ? "未入带" : item.ttc100===0 ? "已入带" : item.ttc100+" s 入带";
+      button.textContent = item.label+" · "+item.delay+" s 后响应 · 最近 "+item.minDist+" m · "+when+(item.trainConflict?" · 列车交叠":"");
+      return button;
+    });
+    // 保留按钮节点，防止滚动更新时鼠标按下与松开落在两个不同元素上。
+    if (list.innerHTML !== lines.map(node=>node.outerHTML).join("")) list.replaceChildren(...lines);
+  }
+
+  // 串行轮询，命令发送前取消旧查询，不自动重发可能已被服务端接收的操作。
+  async function exchange(path="snapshot", body=null) {
     if (stopped) return;
-    const active = generation;
-    const request = new AbortController();
-    pending = request;
-    const deadline = setTimeout(() => request.abort(), 4500);
+    const id = ++generation;
+    clearTimeout(timer);
+    request?.abort();
+    request = new AbortController();
+    const controller = request;
+    const deadline = setTimeout(()=>controller.abort(),8000);
+    sending = !!body;
+    lock();
     try {
-      const reply = await fetch("/api/v1/monitor/snapshot", {cache:"no-store", signal:request.signal});
-      if (!reply.ok) throw new Error("HTTP " + reply.status);
+      const opts = {cache:"no-store", signal:controller.signal};
+      if (body) Object.assign(opts,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+      const reply = await fetch("/api/v1/monitor/"+path,opts);
       const frame = await reply.json();
-      if (!stopped && generation === active) accept(frame);
-    } catch (error) {
-      if (!stopped && generation === active) status(current ? "数据停止更新" : "后端未连接", true);
+      if (stopped || id!==generation) return;
+      if (!reply.ok) {
+        if (!body) throw new Error("读取失败");
+        message(typeof frame.detail==="string" ? frame.detail : "操作未提交，请核对当前状态");
+        if (live) show(live);
+        return;
+      }
+      accept(frame);
+    } catch(error) {
+      if (stopped || id!==generation) return;
+      status(error.message==="版本不匹配" ? "请重启后端" : live ? "数据停止更新" : "后端未连接",true);
+      if (body) message("操作结果未确认，请核对演练事件记录。");
     } finally {
       clearTimeout(deadline);
-      if (!stopped && generation === active) timer = setTimeout(poll, 500);
+      if (!stopped && id===generation) {
+        sending = false;
+        lock();
+        timer = setTimeout(()=>exchange(),body?0:300);
+      }
     }
   }
 
-  // 页面恢复时重新订阅。第一帧由后端决定，切换标签页不会额外增加模拟秒。
-  function connect() {
-    stopped = false;
-    watchdog = setInterval(() => {
-      if (current && performance.now() - lastProgress > 3500) status("数据停止更新", true);
-    }, 500);
-    poll();
+  // 页面只写明本次动作。目标位置、轨迹、判断与时刻均由服务端复核。
+  function message(text) {
+    el("pilotMessage").hidden = !text;
+    el("pilotMessage").textContent = text;
   }
 
-  // 关闭页面时取消未完成的请求与定时器，防止历史页面继续轮询。
+  // 共用会话和版本，冲突时不自动重发。
+  function send(path, fields) {
+    if (unavailable()) return;
+    message("");
+    const {sessionId,revision,sourceSec} = live;
+    return exchange(path,{sessionId,revision,sourceSec,...fields});
+  }
+
+  // 锁定所选架次，避免重排后误操作另一架。
+  function respond(action) {
+    const t = selected();
+    if (!t || unavailable() || (action!=="signal" && !t.response.actions.includes(action))) return;
+    chosen = {id:t.id,flightId:t.flightId};
+    send("response",{action,...chosen});
+  }
+
+  // 风场和班次作用于整个模拟世界。
+  function control(action, fields={}) {
+    return send("control",{action,...fields});
+  }
+
+  // 回看使用单独请求，拖动滑条只显示最后选定的时刻，后台时间仍按原设置推进。
+  async function seekHistorySnapshot(second, targetId) {
+    if (!live || sending || offline) return;
+    historyRequest?.abort();
+    const controller = historyRequest = new AbortController();
+    const session = live.sessionId;
+    try {
+      const res = await fetch("/api/v1/monitor/history?session="+session+"&second="+Math.ceil(second),
+                              {signal:controller.signal,cache:"no-store"});
+      const frame = await res.json();
+      if (controller.signal.aborted || live.sessionId!==session) return;
+      if (!res.ok) return message("时刻超出本轮保留范围。");
+      const t = frame.targets.find(t=>t.id===(targetId||view.selectedTargetId));
+      if (t) chosen={id:t.id,flightId:t.flightId};
+      show(frame);
+      status();
+    } catch(e) {
+      if (!controller.signal.aborted) message("无法读取该秒历史记录。");
+    }
+  }
+
+  // 取消未返回的历史请求并恢复最新帧。
+  function exitReviewToLive() {
+    historyRequest?.abort();
+    if (live) show(live);
+    status(offline ? "数据停止更新" : "",offline);
+  }
+
+  // 在恢复页面时重新启动更新检测。
+  function connect() {
+    stopped=false;
+    watchdog=setInterval(()=>{
+      if (live && performance.now()-progress>5000) status("数据停止更新",true);
+    },500);
+    exchange();
+  }
+
+  // 页面隐藏时释放请求和定时器。
   function disconnect() {
-    // 页面从浏览器缓存恢复后，上一轮尚未完成的请求不可覆盖新帧。
+    stopped=true;
     generation++;
-    stopped = true;
     clearTimeout(timer);
     clearInterval(watchdog);
-    pending?.abort();
+    request?.abort();
+    historyRequest?.abort();
   }
 
+  // 适配原页面的控制器接口，避免启动本地 JS 世界或向外部系统发送指令。
   return {
-    getViewFrame: () => current,
-    // 同一帧内只改变用户选择，不重新向模型发送输入。
+    getViewFrame:()=>view, renderResponse, syncControls, unavailable,
+    seekHistorySnapshot, exitReviewToLive,
+    togglePaused:()=>view?.reviewMode ? exitReviewToLive() : control("pause",{enabled:!live.paused}),
+    setSpeedMultiplier:multiplier=>control("speed",{multiplier}),
+    setAutomation:(name,enabled)=>control(name==="autoWeather"?"weather":"arrivals",{enabled}),
+    setAutoPilotResponse:enabled=>control("pilot",{enabled}),
+    setWind:({speed,bearing})=>control("wind",{speed,bearing}),
+    loadScenario:scene=>control("scene",{scene}),
+    spawnExternalTarget:({coord,category})=>control("spawn",{coord,category}),
+    dispatchTrainNow:()=>control("dispatch"),
+    delayNextTrain:()=>control("delay"),
+    notifyRailDuty:()=>control("restrict"),
+    toggleTargetSignal:()=>respond("signal"),
+    triggerPilotAck:()=>respond("ack"),
+    triggerPilotTurnAway:()=>respond("divert"),
     selectTarget(id) {
-      const t = current?.targets.find(t => t.id === id);
+      const t = view?.targets.find(t=>t.id===id);
       if (!t) return;
-      chosen = {id:t.id, flightId:t.flightId};
-      current.selectedTargetId = id;
-      redraw(current);
+      chosen={id:t.id,flightId:t.flightId};
+      comparison=null;
+      message("");
+      show(view);
     },
-    // 由现有页面提供唯一的渲染回调，所有面板共用一个快照。
     start(render) {
-      redraw = render;
+      redraw=render;
       configure();
-      window.addEventListener("pagehide", disconnect);
-      window.addEventListener("pageshow", event => { if (event.persisted) connect(); });
+      window.addEventListener("pagehide",disconnect);
+      window.addEventListener("pageshow",e=>{if(e.persisted)connect();});
       connect();
     }
   };

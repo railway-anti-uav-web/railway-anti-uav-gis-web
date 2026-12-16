@@ -30,7 +30,7 @@
 | [railway](model_library/railway/train_model.py) | [车序、变速与逐秒时刻表](model_library/railway/README.md) |
 | [decision](model_library/decision/decision_model.py) | [作业改期、占用和回执复核](model_library/decision/README.md) |
 
-以 `ca6ba17` 的 JS 为对照。访问 [Python 只读监测页](http://127.0.0.1:8000/monitor)，在右侧选 B 机，看第 30 秒风向改变，比较预测和风险。后端模式使用原版分级，当前仅开放查看，沙盘和作业计划仍在本地文件入口。[查看数据来源和验收方法](backend/services/README.md)。下文介绍现有网页与 Node 版本。
+以 `ca6ba17` 的 JS 为对照。访问 [Python 监测页](http://127.0.0.1:8000/monitor)，在右侧选 B 机，看第 30 秒风向改变，比较预测和风险。后端模式使用原版分级，支持转离与返航对照、模拟回执、列车联动、调风和回看，沙盘和作业计划仍在本地文件入口。[查看数据来源和验收方法](backend/services/README.md)。下文介绍现有网页与 Node 版本。
 
 ## 1. 核心架构与设计原则
 

@@ -1,11 +1,13 @@
-"""装配固定的四机演练。此入口只查询本进程的共享世界，不接受外部控制事件。"""
+"""装配固定的四机演练。查询快照和模拟处置均使用本进程内的共享世界。"""
 
 import json
 from pathlib import Path
 from threading import Lock
 from time import monotonic
+from typing import Literal
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, HTTPException, Response
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from backend.services import Monitor
 from .engine_routes import Scenario, prepare
@@ -17,8 +19,18 @@ def build_monitor(*, timer=monotonic) -> Monitor:
     """从仓库内的演练初值建立独立世界，网页配置和离线底图不参与模型计算。"""
     path = Path(__file__).resolve().parents[1] / "services" / "monitor_scene.json"
     scene = json.loads(path.read_text(encoding="utf8"))
-    world, events = prepare(Scenario.model_validate(scene["scenario"]), event_limit=80)
-    return Monitor(world, events, scene["labels"], timer=timer)
+    def create(key):
+        """用同一套线路和原版飞机初值建立不同的模拟场景。"""
+        spec = dict(scene["scenario"])
+        if key != "gust":
+            speed, bearing = {"normal": (3.2, 175), "busy": (6.6, 204), "clean": (6.2, 202)}[key]
+            spec["wind"] = {"speed": speed, "bearing": bearing}
+            ids = {"normal": "ABD", "busy": "ABCDEF", "clean": ""}[key]
+            spec["events"] = [e for e in spec["events"] + scene["extra"] if e.get("id") in list(ids)]
+        return prepare(Scenario.model_validate(spec), event_limit=80)
+
+    world, events = create("gust")
+    return Monitor(world, events, scene["labels"], timer=timer, factory=create)
 
 
 _monitor = None
@@ -39,3 +51,76 @@ def snapshot(response: Response) -> dict:
     """由后端时钟提供最新帧，避免浏览器缓存过去的监测结果。"""
     response.headers["Cache-Control"] = "no-store"
     return current_monitor().snapshot()
+
+
+class Version(BaseModel):
+    """只接收模拟演练编号、版本、时刻、目标与事件，坐标、速度、轨迹和结论均由模型提供。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    sessionId: str = Field(min_length=1, max_length=64)
+    revision: int = Field(ge=0)
+    sourceSec: int = Field(ge=0)
+
+
+class ResponseInput(Version):
+    """按同一演练和架次接收模拟回执。"""
+
+    id: str = Field(min_length=1, max_length=32)
+    flightId: int = Field(gt=0)
+    action: Literal["notice", "ack", "turn", "divert", "report", "rail", "resume", "signal"]
+
+
+@router.post("/response")
+def respond(data: ResponseInput, response: Response) -> dict:
+    """提交一条本地模拟事件，返回整帧。窗口过期或重复提交时要求先核对最新状态。"""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return current_monitor().respond(**data.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+class Control(Version):
+    """约束共享演练的控制类型，按操作检查必填参数。"""
+
+    action: Literal["scene", "wind", "dispatch", "delay", "restrict", "speed", "pause",
+                    "pilot", "arrivals", "weather", "spawn"]
+    enabled: bool | None = None
+    multiplier: Literal[1, 2, 5] | None = None
+    scene: Literal["gust", "normal", "busy", "clean"] | None = None
+    speed: float | None = Field(default=None, ge=0, le=18)
+    bearing: float | None = Field(default=None, ge=0, le=360)
+    category: Literal["camera", "sprayer", "cargo"] | None = None
+    coord: list[float] | None = Field(default=None, min_length=2, max_length=2)
+
+    @model_validator(mode="after")
+    def required_values(self):
+        """禁止不完整的操作进入共享世界。"""
+        from math import isfinite
+        fields = {"scene": ["scene"], "wind": ["speed", "bearing"], "speed": ["multiplier"],
+                  "spawn": ["category", "coord"], "dispatch": [], "delay": [], "restrict": []}
+        if any(getattr(self, k) is None for k in fields.get(self.action, ["enabled"])):
+            raise ValueError("缺少演练参数")
+        if self.coord and not all(map(isfinite, self.coord)):
+            raise ValueError("坐标必须为有限值")
+        return self
+
+
+@router.post("/control")
+def control(data: Control, response: Response) -> dict:
+    """应用风场、播放速度或列车事件并重算本秒快照。"""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return current_monitor().control(**data.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.get("/history")
+def history(session: str, second: int, response: Response) -> dict:
+    """回放指定秒的场景与预测，绝不把它写回当前世界。"""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return current_monitor().review(session, second)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc

@@ -41,3 +41,10 @@ assert len(p["secSamples"]) == 61 and len(p["tickMarkers"]) == 4
 pathLL 为经纬度序列，secSamples 为整秒点的距离、区段、带区、速度饱和及班次信息，tickMarkers 为每 15 秒的标记。其他地区复用时应一并核对 [投影参考点](../spatial/projection.py)、单位与区段名称，传入同一平面的飞机和列车位置。模型不读取地图文件、网页或服务状态。
 
 默认计算普通作业。第 4.4 阶段起，飞手已明确转向的架次由 review.project 传入 Response.prediction_step。两种计算均假定当前观测有效。正式架次进出由世界时钟处理，预测不会替调用者应用未来输入。另见 [多机对照](../../tests/test_forecast.py) 与 [接口样例](../../backend/engine/forecast.json)。
+
+
+## 模拟飞手响应试算
+
+[pilot_preview.py](pilot_preview.py) 的 predict_pilot 接受作业参数、当前运动状态、风矢量、线路、未来列车采样、来源秒、目标、速度和模拟响应时延。前一段沿原作业外推，时延结束后用 Response.prediction_step 继续计算，输出同一时刻起算的 61 个点、最近距离、首次入带和列车交叠。只读输入，执行动作须由上层另行提交。
+
+迁移时保留 model_library 中的相对依赖。两条分支共用同一份风和列车输入。场景转离目的地、返航起点和方案比较规则由 [comparison.py](../../backend/services/comparison.py) 提供。预测未使用未来的手动输入，服务端实际移位和复核以之后各秒为准。

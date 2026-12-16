@@ -84,3 +84,10 @@ node tests/round2.cjs
 ~~~powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_engine.py" -v
 ~~~
+
+
+## 模拟处置与双入口核对
+
+[test_monitor_controls.py](test_monitor_controls.py) 检查 JS 目标和转离速度、延迟、暂停、回看、信号、列车联动与换架次。[test_monitor_response.py](test_monitor_response.py) 分别核对未回复、回执、转向、未解除及版本冲突。全量 unittest 命令包含两组。
+
+[monitor_controls.cjs](monitor_controls.cjs) 需要 Playwright、Chrome 和一个专用的临时服务。先在单独终端从仓库根目录以 8016 端口启动 uvicorn，在第二个终端设置 MONITOR_TEST_PORT 为 8016，再运行 node tests/monitor_controls.cjs。测试会重置专用演练、调整风况和列车、回看并打开本地文件。MONITOR_SCREEN 可选，提供 PNG 路径后自动追加截图名。不要在使用中的演练服务上运行写入测试。原 monitor_browser.cjs 仅在 MONITOR_PILOT 为 1 时执行飞手输入。

@@ -21,7 +21,7 @@ async function checkFrame(page, expectedId) {
       chartSeconds: window.chartTarget?.prediction.computedAtSec,
       chartDrawn: chart.getContext("2d").getImageData(0,0,chart.width,chart.height).data.some(v => v),
       clock: document.querySelector("#clockDisplay").textContent, expectedClock: f.clock,
-      disabled: ["btnSendToSandbox", "btnPlayPause", "btnQuickDispatchTrain"].every(id => document.getElementById(id).disabled)
+      disabled: document.getElementById("btnSendToSandbox").disabled
     };
   });
   assert.equal(state.source, "python");
@@ -58,7 +58,7 @@ async function run() {
     });
     const url = "http://127.0.0.1:" + (process.env.MONITOR_PORT || "8000") + "/monitor";
     await page.goto(url,{waitUntil:"domcontentloaded"});
-    await page.waitForFunction(() => document.querySelector("#liveStatusPill").textContent === "后端只读");
+    await page.waitForFunction(() => document.querySelector("#liveStatusPill").textContent === "后端运行");
     // 记录原曲线函数真正收到的对象，保留原始 Canvas 绘制行为。
     await page.evaluate(() => {
       const render = window.CloseupGraphics.renderDistanceTrendChart;
@@ -74,7 +74,41 @@ async function run() {
     const initial = await checkFrame(page,"B");
     await page.waitForFunction(t => window.__RAILWAY_WORLD__.getViewFrame().worldSec > t, initial);
     await checkFrame(page,"B");
-    if (process.env.MONITOR_SCREEN) {
+    // 在一场新启动的演练中进行写入检查。普通页面测试不向已有演练发送事件。
+    if (process.env.MONITOR_PILOT === "1") {
+      assert.ok(initial < 15, "写入检查需要新启动的演练");
+      const command = async action => {
+        const [reply] = await Promise.all([
+          page.waitForResponse(r => r.url().endsWith("/api/v1/monitor/response")),
+          page.locator('[data-pilot-event="'+action+'"]').click()
+        ]);
+        assert.equal(reply.status(), 200);
+        const frame = await reply.json();
+        await page.waitForFunction(v => window.__RAILWAY_WORLD__.getViewFrame().revision >= v,frame.revision);
+        return frame.targets.find(t => t.id === frame.events[0].id);
+      };
+      const capture = async name => {
+        if (process.env.MONITOR_SCREEN) await page.screenshot({path:process.env.MONITOR_SCREEN.replace(/\.png$/i,"_"+name+".png")});
+      };
+      await page.locator('[data-select-target="C"]').click();
+      assert.equal(await page.locator('[data-pilot-event="notice"]').isVisible(),false);
+      assert.ok((await command("report")).response.reportedSec != null);
+      await page.locator('[data-select-target="B"]').click();
+      await page.waitForFunction(() => window.__RAILWAY_WORLD__.getViewFrame().worldSec >= 24,null,{timeout:30000});
+      assert.equal((await command("notice")).disposition.ackSec,null);
+      const acknowledged = await command("ack");
+      assert.ok(acknowledged.disposition.ackSec != null && acknowledged.disposition.turnStartSec == null);
+      await capture("回执");
+      const turning = await command("turn");
+      assert.ok(turning.disposition.turnStartSec != null && turning.disposition.clearedSec == null);
+      await page.waitForFunction(t => window.__RAILWAY_WORLD__.getViewFrame().worldSec >= t+1, turning.disposition.turnStartSec);
+      await capture("返航");
+      await page.waitForFunction(() => document.querySelector("#verifyStatusPill").textContent === "已解除",null,{timeout:18000});
+      await checkFrame(page,"B");
+      await capture("复核");
+      console.log("C report and B notice, ack, turn, observed clearance OK");
+    }
+    if (process.env.MONITOR_SCREEN && process.env.MONITOR_PILOT !== "1") {
       await page.waitForFunction(() => window.__RAILWAY_WORLD__.getViewFrame().worldSec >= 25, null,{timeout:34000});
       await page.screenshot({path:process.env.MONITOR_SCREEN});
       // 新启动的样例在第 30 秒切风。只在从头观看时校验这个进程的第一次切风。

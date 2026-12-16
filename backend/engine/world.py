@@ -51,6 +51,10 @@ class World:
         self._seq += 1
         self._events.append({"eventId": self._seq, "at": self.clock.seconds, "action": action, **fields})
 
+    def record_event(self, action: str, **fields) -> None:
+        """把监测页产生的说明性事件纳入原有时间线，不重复推进模型。"""
+        self._log(action, **fields)
+
     def _launch_due(self, now: int) -> None:
         """在计划生效秒加入一次。编号已被占用时记录冲突，不覆盖其他在飞机。"""
         for launch in self.plans.due(now):
@@ -92,7 +96,25 @@ class World:
             updated = pilot_event(flight, action, now, self.rail.track, goal=values.get("goal"),
                                   speed=values.get("speed"))
             self.fleet.active[name] = updated
-            self._log(action, id=name, flightId=flight.flight_id, planId=flight.plan_id)
+            route = {"route": values["route"]} if action == "turn" and "route" in values else {}
+            self._log(action, id=name, flightId=flight.flight_id, planId=flight.plan_id, **route)
+        elif action == "resume":
+            # 复工重新编号，旧架次的回执不能作用于新任务。复用同一位置及原作业航点。
+            from dataclasses import replace
+            name = values["id"]
+            flight = self.fleet.require(name, values["flightId"])
+            if not flight.response or flight.response.cleared is None or flight.plan_id is not None:
+                raise ValueError("只能恢复已复核解除的独立演练任务")
+            work = replace(flight.work, home=flight.state.position, battery=88,
+                           payload=16.0 if flight.work.symbol == "sprayer" else flight.state.job.payload)
+            self.fleet.leave(name, flight.flight_id)
+            number = self.fleet.join(name, work, registered=flight.registered)
+            self._log(action, id=name, flightId=number, oldFlightId=flight.flight_id)
+        elif action == "report":
+            # 模拟通报只记录值守事件，不能改变列车速度或伪造飞手回执。
+            name = values["id"]
+            flight = self.fleet.require(name, values["flightId"])
+            self._log(action, id=name, flightId=flight.flight_id)
         elif action == "delay":
             delta = values.get("delta", 20)
             if not isfinite(delta) or delta <= 0:

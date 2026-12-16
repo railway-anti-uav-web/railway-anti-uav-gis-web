@@ -5,6 +5,9 @@
 | 路径 | 直接请求体 | 返回 |
 | --- | --- | --- |
 | GET /monitor/snapshot | 无，首次读取创建同进程共享演练 | [同秒快照](../services/README.md)，含观测、列车、未来 60 秒预测与演练事件，禁止缓存 |
+| POST /monitor/response | sessionId、revision、sourceSec、id、flightId、action | 模拟提醒、回执、转离、返航、通报、行车联动、信号和复工后的新快照 |
+| POST /monitor/control | 同一会话、版本和时刻，另传 action 及操作参数 | 播放、场景、风、列车和临时目标变更后的新快照 |
+| GET /monitor/history | session 和 second 查询参数 | 该秒最后状态与预测，超出范围时返回 409 |
 | /engine/run | 场景时长、风、路线、计划和定时事件 | 逐秒 frames、变化记录 events 和按需返回的 forecasts |
 | /performance | battery 百分数、payload 千克、baseSpeed 米每秒、ratedPayload 千克 | cap 可用空速上限，米每秒 |
 | /environment/wind | speed 非负米每秒、bearing 吹向度数，缺省 206 | 东向 x 和北向 y，米每秒 |
