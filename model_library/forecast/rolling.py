@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from math import inf, isfinite
 
 from ..common import DT, Vec2, State, Work, js_fixed, magnitude
-from ..spatial import distance_to_track, nearest_on_track_detailed, xy_to_ll
+from ..spatial import both_track_distances, nearest_on_track_detailed, xy_to_ll
 from ..trajectory import advance_route
 from ..uav_performance import compute_vcap
 
@@ -61,8 +61,12 @@ def predict_60s(work: Work, state: State, wind: Vec2, sections, trains_by_second
     near = core = None
     saturated_steps = 0
     last_pos = None
+    last_detail_pos = None
     detail = None
     distance = band_distance = inf
+    # 预先将传入折线转为不可变元组，便于单轮及多轮推演零拷贝命中折线预编译缓存
+    immut_sections = (sections if isinstance(sections, tuple) and all(isinstance(s, tuple) for s in sections)
+                      else tuple(tuple(s) for s in sections))
     for tick in range(HORIZON * STEPS + 1):
         saturated = False
         if tick:
@@ -70,14 +74,12 @@ def predict_60s(work: Work, state: State, wind: Vec2, sections, trains_by_second
             saturated = motion.saturated
             saturated_steps += int(saturated)
 
-        # 真实几何距离包含端点。带区使用平头折线，不能向短隧内延伸；停地/悬停位置未变时直接复用上次投影。
+        # 真实几何距离包含端点。带区使用平头折线；0.1s 子步仅算双距离，整秒采样再取最近投影点与所在段索引。
         if state.position != last_pos:
             last_pos = state.position
-            detail = nearest_on_track_detailed(last_pos, sections)
-            distance = detail["distance"]
+            distance, band_distance = both_track_distances(last_pos, immut_sections)
             if not isfinite(distance):
                 raise ValueError("预测需要至少一条有效的地表铁路边")
-            band_distance = distance_to_track(last_pos, sections, flat_ends=True)
         if distance < minimum:
             minimum, closest_at = distance, tick / STEPS
         if near is None and band_distance <= 100:
@@ -86,6 +88,10 @@ def predict_60s(work: Work, state: State, wind: Vec2, sections, trains_by_second
             core = tick / STEPS
         if tick % STEPS:
             continue
+
+        if last_detail_pos != last_pos:
+            last_detail_pos = last_pos
+            detail = nearest_on_track_detailed(last_pos, immut_sections)
 
         second = tick // STEPS
         band = 2 if band_distance <= 30 else 1 if band_distance <= 100 else 0
