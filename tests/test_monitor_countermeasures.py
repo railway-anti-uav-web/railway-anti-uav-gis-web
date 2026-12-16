@@ -131,6 +131,33 @@ class MonitorCountermeasures(unittest.TestCase):
         self.assertIsNotNone(pick(s3, "B")["disposition"]["turnStartSec"])
         self.assertIsNotNone(pick(s3, "B").get("previousPrediction"))
 
+    def test_live_running_clock_wind_and_countermeasure(self):
+        """实时运行时钟在轮询间隔内自然跳秒时，拖动实时风速滑块或下发驱离不应误报 409，但被其他指令抢改后仍须拦截。"""
+        snap = self.mon.snapshot()
+        # 模拟浏览器拿到第 0 秒快照后，真实时钟推进了 2 秒（未发其他指令），此时拖动风速滑块应直接生效
+        self.sec = 2
+        updated = self.mon.control(
+            sessionId=snap["sessionId"],
+            revision=snap["revision"],
+            sourceSec=int(snap["sourceSec"]),
+            action="wind",
+            speed=11.4,
+            bearing=195,
+        )
+        self.assertEqual(updated["worldSec"], 2)
+        self.assertEqual(updated["wind"]["speed"], 11.4)
+        self.assertEqual(updated["wind"]["bearing"], 195)
+        # 若另一窗口已先一步修改了风速（revision 额外递增），再拿旧快照提交则必须拒绝
+        with self.assertRaises(ValueError):
+            self.mon.control(
+                sessionId=snap["sessionId"],
+                revision=snap["revision"],
+                sourceSec=int(snap["sourceSec"]),
+                action="wind",
+                speed=5.0,
+                bearing=180,
+            )
+
 
 class MonitorCountermeasureHTTP(unittest.IsolatedAsyncioTestCase):
     """通过 FastAPI HTTP 路由端到端校验设备驱离、自动升级开关、单机手动接管与按 revision 历史回看。"""

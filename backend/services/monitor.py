@@ -284,10 +284,12 @@ class Monitor:
             self._remember()
 
     def _validate(self, sessionId, revision, sourceSec):
-        """核对当前场景、同秒版本和操作时效，防止另一窗口的旧按钮改写新任务。"""
+        """核对当前场景、同秒版本和操作时效：允许实时时钟自然推进，拒绝过期帧或已被其他指令改写的旧版本。"""
         self._sync()
-        if (sessionId != self._session or revision != self._revision or
-                not 0 <= self.world.clock.seconds - sourceSec <= 5 * self.world.clock.multiplier):
+        elapsed_sec = self.world.clock.seconds - sourceSec
+        if (sessionId != self._session or
+                (self._revision - revision) != elapsed_sec or
+                not 0 <= elapsed_sec <= 5 * self.world.clock.multiplier):
             raise ValueError("演练状态已更新，请核对当前架次后重试")
 
     def _save_before(self, selected=None, *, lock_action=False, preserve_existing=False):

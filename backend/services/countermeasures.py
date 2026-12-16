@@ -86,10 +86,8 @@ def preview_countermeasures(target: dict, flight, track, trains: list[list[dict]
     risk_rank = target["risk"]["rank"]
     disp = target.get("disposition", {})
     active_key = disp.get("activeMethodKey")
-    # 常态且未处于任何处置流程中、或信号中断/迫降补给停地时，无需展开多手段预演表
+    # 信号中断或处于地面保护迫降/补给等待期间不提供在空驱离手段预演；常态(rank=1)仍展示备选手段与射程但不标自动推荐
     if target.get("signalLost") or flight.recovery:
-        return []
-    if risk_rank < 2 and disp.get("stage", "idle") == "idle" and not active_key:
         return []
 
     base_pred = target["prediction"]
@@ -158,17 +156,18 @@ def preview_countermeasures(target: dict, flight, track, trains: list[list[dict]
             "secSamples": run_pred["secSamples"] if run_pred else None,
         }
 
-    # 按当前风险等级的考察顺序挑选推荐手段：优先选与风险等级匹配的最低可行级别；若均未完全化解则选最近距轨最优的可行项
-    pool = POOL_BY_RANK.get(max(2, min(4, risk_rank)), ALL_METHOD_ORDER)
-    feasible_in_pool = [rows_by_key[k] for k in pool if rows_by_key[k]["available"] and rows_by_key[k]["feasible"]]
-    if feasible_in_pool:
-        # 关注(2)优先一级；警戒(3)若一级可行且未入带也允许，否则优先二级；高危(4)优先在池前列的强效手段
-        target_tier = max(1, risk_rank - 1)
-        tier_matched = [r for r in feasible_in_pool if r["tier"] >= target_tier]
-        pick = tier_matched[0] if tier_matched else feasible_in_pool[0]
-    else:
-        avail_list = [rows_by_key[k] for k in pool if rows_by_key[k]["available"]]
-        pick = max(avail_list, key=lambda r: r["minDist"] or -1.0) if avail_list else None
+    # 仅在风险达到关注及以上（rank >= 2）时标出推荐手段；常态下只列出各手段可用性与预演结果供随时手动调用
+    pick = None
+    if risk_rank >= 2:
+        pool = POOL_BY_RANK.get(max(2, min(4, risk_rank)), ALL_METHOD_ORDER)
+        feasible_in_pool = [rows_by_key[k] for k in pool if rows_by_key[k]["available"] and rows_by_key[k]["feasible"]]
+        if feasible_in_pool:
+            target_tier = max(1, risk_rank - 1)
+            tier_matched = [r for r in feasible_in_pool if r["tier"] >= target_tier]
+            pick = tier_matched[0] if tier_matched else feasible_in_pool[0]
+        else:
+            avail_list = [rows_by_key[k] for k in pool if rows_by_key[k]["available"]]
+            pick = max(avail_list, key=lambda r: r["minDist"] or -1.0) if avail_list else None
     if pick is not None:
         pick["recommended"] = True
 

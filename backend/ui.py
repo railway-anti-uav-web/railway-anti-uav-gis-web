@@ -9,6 +9,16 @@ from fastapi.staticfiles import StaticFiles
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class NoCacheStaticFiles(StaticFiles):
+    """前端脚本与样式禁用浏览器强缓存，保证重启后端或切换版本后立即加载最新界面代码。"""
+
+    async def get_response(self, path: str, scope):
+        """为静态脚本与样式响应统一附加禁止缓存头。"""
+        resp = await super().get_response(path, scope)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+
 def mount_monitor(app: FastAPI) -> None:
     """同源加载原 HTML 及地图资源。纯模型部署没有网页时仍能使用计算接口。"""
     if not (ROOT / "index.html").is_file():
@@ -40,4 +50,5 @@ def mount_monitor(app: FastAPI) -> None:
     for folder in ("css", "js", "vendor", "offline_map/tiles"):
         directory = ROOT / folder
         if directory.is_dir():
-            app.mount("/" + folder, StaticFiles(directory=directory), name=folder.replace("/", "_"))
+            cls = NoCacheStaticFiles if folder in ("css", "js") else StaticFiles
+            app.mount("/" + folder, cls(directory=directory), name=folder.replace("/", "_"))
