@@ -1936,6 +1936,24 @@ body.python-monitor #pageSandbox .slider-row { grid-template-columns:58px minmax
 .sb-base-diff b { color:#ffd96a; font-weight:600; }
 .sb-rank-badge { display:inline-block; padding:2px 8px; border-radius:5px; background:rgba(255,159,67,0.18); border:1px solid rgba(255,159,67,0.55); color:#ffc278; font-weight:700; font-size:12.5px; margin-right:6px; }
 
+/* ==================== 第 5.3 阶段：作业计划 UOM 外部报备隔离与飞前优先协调样式 ==================== */
+#pagePlans [hidden] { display:none !important; }
+.plan-feedback-banner { padding:8px 12px; border-radius:7px; background:rgba(32,96,74,0.38); border:1px solid rgba(54,211,158,0.55); color:#d8fff0; font-size:12px; }
+.plan-feedback-banner.is-warn { background:rgba(104,58,18,0.45); border-color:rgba(255,166,76,0.65); color:#ffe4be; }
+.plan-prio-card { display:flex; flex-direction:column; gap:7px; border-color:rgba(255,168,76,0.38); background:linear-gradient(180deg,rgba(42,32,20,0.42),rgba(16,28,42,0.88)); }
+.plan-prio-head { display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:12.5px; color:#ffd79a; }
+.plan-prio-item { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:7px 9px; border-radius:7px; background:rgba(12,24,38,0.72); border:1px solid rgba(112,158,202,0.18); }
+.plan-prio-main { display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:12px; flex:1; min-width:0; }
+.plan-prio-reason { color:#b9d4ec; font-size:11.5px; }
+.plan-prio-actions { display:flex; align-items:center; gap:6px; flex-shrink:0; }
+.plan-ext-badge { display:inline-block; margin-top:3px; padding:1px 6px; border-radius:4px; font-size:10.5px; border:1px solid rgba(110,160,205,0.28); color:#9ec6e8; background:rgba(22,46,70,0.55); }
+.plan-ext-badge.ext-tag-unk { border-color:rgba(245,200,76,0.45); color:#ffe08a; background:rgba(75,58,16,0.35); }
+.plan-mini-prio { display:inline-block; padding:1px 5px; border-radius:4px; font-size:10px; font-weight:600; }
+.plan-mini-prio.is-urgent { background:rgba(255,90,103,0.2); color:#ff8e97; border:1px solid rgba(255,90,103,0.45); }
+.plan-mini-prio.is-attention { background:rgba(255,159,67,0.18); color:#ffc078; border:1px solid rgba(255,159,67,0.45); }
+.plan-mini-prio.is-normal { background:rgba(80,140,190,0.16); color:#9ec3e2; }
+.plan-act-group { display:flex; flex-wrap:wrap; gap:5px; align-items:center; }
+
 .sb-right-tabs { width:100%; display:grid; grid-template-columns:1fr 1fr; flex-shrink:0; }
 .sb-cards-stack { display:flex; flex-direction:column; gap:8px; }
 .sb-ans-card { padding:10px 11px; }

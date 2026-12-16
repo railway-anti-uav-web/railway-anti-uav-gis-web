@@ -21,11 +21,12 @@
   // 暴露只读调试句柄便于浏览器自动化核验
   window.__RAILWAY_WORLD__ = world;
 
-  // 当前激活主工作区：monitor | sandbox | plans（后端模式已支持实时监测与推演沙盘双向联动）
+  // 当前激活主工作区：monitor | sandbox | plans（Python 后端模式已完整打通三大工作区）
   let activePage = "monitor";
   let mapSpawnArmed = false;
   let coordPickArmed = false;
   let sandboxReader = null;
+  let plansReader = null;
   let activeTrial = null, displayedTrial = null, lastTrial = null;
 
   // 2. 初始化走廊全局 GIS 地图与左下联动 250 m 局部预测窗
@@ -95,9 +96,8 @@
     requestAnimationFrame(() => closeupView.render(world.getViewFrame()));
   });
 
-  // 3. 顶部主工作区导航切换（Python 后端模式第 5.2 阶段已打通实时监测与推演沙盘，仅作业计划待 5.3 接入）
+  // 3. 顶部主工作区导航切换（实时监测、推演沙盘、作业计划三大工作区共享同一时钟与数据流）
   function switchPage(pageKey) {
-    if (backendMode && pageKey === "plans") return;
     activePage = pageKey;
     document.querySelectorAll(".nav-tab").forEach(btn => {
       btn.classList.toggle("is-active", btn.dataset.page === pageKey);
@@ -118,7 +118,11 @@
         requestAnimationFrame(() => runSandboxSimulation());
       }
     } else if (pageKey === "plans") {
-      renderPlansWorkspace(world.getViewFrame());
+      if (backendMode) {
+        plansReader?.render(world.getViewFrame());
+      } else {
+        renderPlansWorkspace(world.getViewFrame());
+      }
     }
   }
 
@@ -424,61 +428,63 @@
     world.seekHistorySnapshot(Number(item.getAttribute("data-seek-sec")));
   });
 
-  // 待飞计划独立录入建议窗口，模拟回执单独确认，不能把在飞机直接改为未起飞。
+  // 本地 file:// 模式下绑定计划改期弹窗、台账按钮与事件归档（Python 后端模式由 plansReader 独立接管）
   const shiftDialog = document.getElementById("shiftDialog");
   const shiftForm = document.getElementById("shiftForm");
-  document.getElementById("shiftCancel").onclick = () => shiftDialog.close();
-  shiftForm.addEventListener("submit", e => {
-    e.preventDefault();
-    const current=world.getViewFrame().plans.find(p=>p.planId===shiftDialog.dataset.plan);
-    const entry=document.getElementById("shiftFrom").value+"–"+document.getElementById("shiftTo").value;
-    if(entry===shiftDialog.dataset.suggestion && entry!==current?.advice?.from+"–"+current?.advice?.to) {
-      document.getElementById("shiftError").textContent="演练条件已变化，请重新打开查看最新建议。";
-      return;
-    }
-    if (world.requestReschedule(shiftDialog.dataset.plan, document.getElementById("shiftFrom").value,
-        document.getElementById("shiftTo").value)) shiftDialog.close();
-    else document.getElementById("shiftError").textContent = "请检查时段是否有效，以及飞手或地块是否已被占用。";
-  });
-  document.getElementById("plansTableBody").addEventListener("click", e => {
-    const btn = e.target.closest("button");
-    if (!btn || world.getViewFrame().reviewMode) return;
-    if (btn.dataset.reply) {
-      world.resolveReschedule(btn.dataset.reply, btn.dataset.accept === "yes");
-      return;
-    }
-    const focusId = btn.getAttribute("data-focus-live");
-    if (focusId) {
-      world.selectTarget(focusId);
-      switchPage("monitor");
-      const target = world.getViewFrame().targets.find(t => t.id === focusId);
-      if (target) corridorMap.focusTarget(target.lastObservation.coord, 15.6);
-      return;
-    }
-    const plan = world.getViewFrame().plans.find(p=>p.planId===btn.dataset.reschedPlan);
-    if (!plan) return;
-    shiftForm.reset();
-    shiftDialog.dataset.plan = plan.planId;
-    document.getElementById("shiftTitle").textContent = plan.shortCode + " 建议改期 · 原时段 " + plan.timeWindow;
-    document.getElementById("shiftError").textContent = "手动调整另记为人工建议，发送后等待模拟回执。";
-    // 先展示整段天气与资源冲突的计算结果，允许用户在发送前调整。
-    const tip=plan.advice;
-    shiftDialog.dataset.suggestion=tip.from?tip.from+"–"+tip.to:"";
-    document.getElementById("shiftAdvice").textContent = "演练建议 · "+tip.message+
-      (tip.from ? "。推荐 "+tip.from+"–"+tip.to+"，保留 "+tip.duration+" 分钟。全时段模拟风速峰值 "+tip.peak+" m/s，无雨，飞手和地块均空闲。" : "")+
-      " 采用模拟分时天气，未接入预报服务。";
-    document.getElementById("shiftFrom").value=tip.from || "";
-    document.getElementById("shiftTo").value=tip.to || "";
-    shiftDialog.showModal();
-  });
+  if (!backendMode) {
+    document.getElementById("shiftCancel").onclick = () => shiftDialog.close();
+    shiftForm.addEventListener("submit", e => {
+      e.preventDefault();
+      const current=world.getViewFrame().plans.find(p=>p.planId===shiftDialog.dataset.plan);
+      const entry=document.getElementById("shiftFrom").value+"–"+document.getElementById("shiftTo").value;
+      if(entry===shiftDialog.dataset.suggestion && entry!==current?.advice?.from+"–"+current?.advice?.to) {
+        document.getElementById("shiftError").textContent="演练条件已变化，请重新打开查看最新建议。";
+        return;
+      }
+      if (world.requestReschedule(shiftDialog.dataset.plan, document.getElementById("shiftFrom").value,
+          document.getElementById("shiftTo").value)) shiftDialog.close();
+      else document.getElementById("shiftError").textContent = "请检查时段是否有效，以及飞手或地块是否已被占用。";
+    });
+    document.getElementById("plansTableBody").addEventListener("click", e => {
+      const btn = e.target.closest("button");
+      if (!btn || world.getViewFrame().reviewMode) return;
+      if (btn.dataset.reply) {
+        world.resolveReschedule(btn.dataset.reply, btn.dataset.accept === "yes");
+        return;
+      }
+      const focusId = btn.getAttribute("data-focus-live");
+      if (focusId) {
+        world.selectTarget(focusId);
+        switchPage("monitor");
+        const target = world.getViewFrame().targets.find(t => t.id === focusId);
+        if (target) corridorMap.focusTarget(target.lastObservation.coord, 15.6);
+        return;
+      }
+      const plan = world.getViewFrame().plans.find(p=>p.planId===btn.dataset.reschedPlan);
+      if (!plan) return;
+      shiftForm.reset();
+      shiftDialog.dataset.plan = plan.planId;
+      document.getElementById("shiftTitle").textContent = plan.shortCode + " 建议改期 · 原时段 " + plan.timeWindow;
+      document.getElementById("shiftError").textContent = "手动调整另记为人工建议，发送后等待模拟回执。";
+      // 先展示整段天气与资源冲突的计算结果，允许用户在发送前调整。
+      const tip=plan.advice;
+      shiftDialog.dataset.suggestion=tip.from?tip.from+"–"+tip.to:"";
+      document.getElementById("shiftAdvice").textContent = "演练建议 · "+tip.message+
+        (tip.from ? "。推荐 "+tip.from+"–"+tip.to+"，保留 "+tip.duration+" 分钟。全时段模拟风速峰值 "+tip.peak+" m/s，无雨，飞手和地块均空闲。" : "")+
+        " 采用模拟分时天气，未接入预报服务。";
+      document.getElementById("shiftFrom").value=tip.from || "";
+      document.getElementById("shiftTo").value=tip.to || "";
+      shiftDialog.showModal();
+    });
 
-  // 作业计划页事件归档：点击跳回实时监测并回看快照
-  delegatePress("archiveEventList", "[data-arch-sec]", el => {
-    const tid = el.getAttribute("data-arch-target");
-    if (tid) world.selectTarget(tid);
-    world.seekHistorySnapshot(Number(el.getAttribute("data-arch-sec")));
-    switchPage("monitor");
-  });
+    // 作业计划页事件归档：点击跳回实时监测并回看快照
+    delegatePress("archiveEventList", "[data-arch-sec]", el => {
+      const tid = el.getAttribute("data-arch-target");
+      if (tid) world.selectTarget(tid);
+      world.seekHistorySnapshot(Number(el.getAttribute("data-arch-sec")));
+      switchPage("monitor");
+    });
+  }
 
   // 7. 渲染顶栏与「实时监测」全量视图帧
   function renderTopbar(frame) {
@@ -915,10 +921,33 @@
         });
       }
     });
+    plansReader = window.createPlansReader({
+      getLiveFrame: () => world.getViewFrame(),
+      onAcceptFrame(frame) {
+        world.acceptFrame?.(frame);
+      },
+      onFocusMonitorTarget(targetId) {
+        switchPage("monitor");
+        world.selectTarget(targetId);
+        requestAnimationFrame(() => {
+          const t = world.getViewFrame()?.targets.find(x => x.id === targetId);
+          if (t) corridorMap.focusFlight(t);
+        });
+      },
+      onJumpSandboxField(fieldCode) {
+        switchPage("sandbox");
+        sandboxReader?.openWithField(fieldCode);
+      },
+      onSeekArchiveEvent(sec, targetId, rev) {
+        switchPage("monitor");
+        world.seekHistorySnapshot(sec, targetId, rev);
+      }
+    });
     world.start(frame => {
       renderTopbar(frame);
       renderMonitorWorkspace(frame);
       if (activePage === "sandbox") sandboxReader?.refreshTargets();
+      if (activePage === "plans") plansReader?.render(frame);
     });
     return;
   }

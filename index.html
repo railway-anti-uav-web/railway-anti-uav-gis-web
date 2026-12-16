@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>铁路低空安全监测与预测系统 · 三河站—大杨家坳段</title>
   <link rel="stylesheet" href="./vendor/leaflet.css" />
-  <link rel="stylesheet" href="./css/style.css?v=20261217b" />
+  <link rel="stylesheet" href="./css/style.css?v=20261217c" />
 </head>
 <body>
   <div class="app-shell">
@@ -575,7 +575,7 @@
     </main>
 
     <!-- ========================================================= -->
-    <!-- 工作区 3：作业计划（飞手报备台账、飞前改期与历史事件复盘）-->
+    <!-- 工作区 3：作业计划（UOM 报备接入、飞前优先协调与历史事件复盘）-->
     <!-- ========================================================= -->
     <main class="workspace-page" id="pagePlans" hidden>
       <div class="plans-layout">
@@ -583,11 +583,20 @@
           <!-- 顶部统计指标卡 -->
           <div class="plan-kpi-row" id="planKpiRow"></div>
 
+          <!-- 操作回执提示条（如天气变化导致原建议失效、改期确认成功等） -->
+          <div class="plan-feedback-banner sb-only-py" id="planFeedbackBanner" role="status" hidden></div>
+
+          <!-- 今日飞前优先协调提醒清单（综合 157 块田长期画像 + 分时风况 + 距开飞时间自动置顶） -->
+          <div class="panel-card plan-prio-card sb-only-py" id="planPriorityBanner" hidden></div>
+
           <!-- 今日报备作业计划与飞手通讯录表格 -->
           <div class="panel-card">
             <header class="card-header">
-              <strong>今日报备作业计划与飞手联络台账</strong>
-              <span class="muted-hint" id="planWindCompareHint">当前走廊风速 6.8 m/s · 超出部分临线植保机型作业上限</span>
+              <strong>今日作业计划与铁路侧飞前协调台账</strong>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span class="muted-hint" id="planWindCompareHint">当前走廊风速 6.8 m/s · 超出部分临线植保机型作业上限</span>
+                <button type="button" class="btn-subtle btn-xs sb-only-py" id="btnTogglePlanSort">当前：按协调优先级排序</button>
+              </div>
             </header>
             <div class="table-scroll">
               <table class="data-table">
@@ -597,8 +606,8 @@
                     <th>作业地块</th>
                     <th>飞手与联系方式</th>
                     <th>作业机型 / 抗风上限</th>
-                    <th>计划时段</th>
-                    <th>状态</th>
+                    <th>计划时段 / 外部报备</th>
+                    <th>铁路侧协调状态</th>
                     <th>联动操作</th>
                   </tr>
                 </thead>
@@ -607,11 +616,11 @@
             </div>
           </div>
 
-          <!-- 新增报备作业计划表单（提交后直接同步至实时监测） -->
+          <!-- 模拟导入 UOM 作业计划表单（本地 file:// 模式保持原新增报备文案） -->
           <div class="panel-card">
             <header class="card-header">
-              <strong>新增报备作业计划</strong>
-              <span class="muted-hint">提交并勾选立即升空后，目标将直接进入「实时监测」走廊</span>
+              <strong id="planFormTitle">新增报备作业计划</strong>
+              <span class="muted-hint" id="planFormSub">提交并勾选立即升空后，目标将直接进入「实时监测」走廊</span>
             </header>
             <form id="newPlanForm" class="new-plan-form">
               <label>
@@ -642,9 +651,25 @@
                 <span>抗风上限 (m/s)</span>
                 <input type="number" id="planWindLimit" value="6.5" min="3" max="14" step="0.5" required />
               </label>
+              <label class="sb-only-py">
+                <span>外部计划来源</span>
+                <select id="planExternalSource">
+                  <option value="UOM 平台同步" selected>UOM 平台同步</option>
+                  <option value="飞手电话预登记">飞手电话预登记</option>
+                  <option value="本地演练模拟导入">本地演练模拟导入</option>
+                </select>
+              </label>
+              <label class="sb-only-py">
+                <span>外部报备状态（输入）</span>
+                <select id="planExternalApproval">
+                  <option value="UOM 已报备" selected>UOM 已报备</option>
+                  <option value="外部待核验">外部待核验</option>
+                  <option value="审批状态未知">审批状态未知</option>
+                </select>
+              </label>
               <label class="check-row form-check">
                 <input type="checkbox" id="planLaunchNow" checked />
-                <span>提交后立即按航线升空</span>
+                <span>导入后立即按航线升空（不勾选则按计划时段自动排程起飞）</span>
               </label>
               <button type="submit" class="btn-primary">登记计划</button>
             </form>
@@ -699,15 +724,16 @@
   <script src="./vendor/leaflet.js"></script>
   <!-- 本机有离线瓦片时加载索引，克隆后可直接使用参考图。 -->
   <script src="./offline_map/catalog.js" onerror="window.RAILWAY_TDT_OFFLINE = null"></script>
-  <script src="./js/exercise_core.js?v=20261217b"></script>
-  <script src="./js/physics_engine.js?v=20261217b"></script>
-  <script src="./js/geo_data.js?v=20261217b"></script>
-  <script src="./js/candidate_fields_data.js?v=20261217b"></script>
-  <script src="./js/realtime_world.js?v=20261217b"></script>
-  <script src="./js/map_view.js?v=20261217b"></script>
-  <script src="./js/closeup_view.js?v=20261217b"></script>
-  <script src="./js/monitor_reader.js?v=20261217b"></script>
-  <script src="./js/sandbox_reader.js?v=20261217b"></script>
-  <script src="./js/app_controller.js?v=20261217b"></script>
+  <script src="./js/exercise_core.js?v=20261217c"></script>
+  <script src="./js/physics_engine.js?v=20261217c"></script>
+  <script src="./js/geo_data.js?v=20261217c"></script>
+  <script src="./js/candidate_fields_data.js?v=20261217c"></script>
+  <script src="./js/realtime_world.js?v=20261217c"></script>
+  <script src="./js/map_view.js?v=20261217c"></script>
+  <script src="./js/closeup_view.js?v=20261217c"></script>
+  <script src="./js/monitor_reader.js?v=20261217c"></script>
+  <script src="./js/sandbox_reader.js?v=20261217c"></script>
+  <script src="./js/plans_reader.js?v=20261217c"></script>
+  <script src="./js/app_controller.js?v=20261217c"></script>
 </body>
 </html>
