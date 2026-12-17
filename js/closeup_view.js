@@ -501,20 +501,31 @@ window.CloseupGraphics = (function () {
       const ll = target.lastObservation.coord;
       const mode = target.lastObservation?.mode;
       const flightLift = (mode === "controlled_landed" || mode === "forced_landed") ? 1.2 : 28;
-      const focus = Cesium.Cartesian3.fromDegrees(ll[1], ll[0], llHeight(ll, follow ? flightLift : 8));
+      const rail = view?.railInfo;
+      const obsXY = view?.obsXY;
+      // 两种模式都盯着飞机本身，避免焦点落在地面时飞机被挤出画面。
+      const focus = Cesium.Cartesian3.fromDegrees(ll[1], ll[0], llHeight(ll, flightLift));
       lookFocus = focus;
       if (!orbitUser) {
         if (follow) {
-          // 镜头在机尾后上方，看向机头方向，焦点就是飞机本身。
-          orbitHeading = (target.lastObservation?.headingDeg || 0) + 180;
-          orbitPitch = -28;
+          // HeadingPitchRange 的 heading 是视线方向。对准航向，相机才会落在机尾后方。
+          orbitHeading = target.lastObservation?.headingDeg || 0;
+          orbitPitch = -40;
+        } else if (rail?.point && obsXY) {
+          const bearing = Math.atan2(rail.point.x - obsXY.x, rail.point.y - obsXY.y) * 180 / Math.PI;
+          orbitHeading = bearing;
+          orbitPitch = -60;
         } else {
           orbitHeading = 40;
-          orbitPitch = -52;
+          orbitPitch = -60;
         }
       }
-      if (!zoomUser) orbitRange = follow ? 58 : 145;
-      const range = Math.max(40, Math.min(14000, orbitRange || 145));
+      if (!zoomUser) {
+        orbitRange = follow ? 22 : 42;
+      }
+      const range = Math.max(16, Math.min(14000, orbitRange || 42));
+      // 先清掉上一帧的局部坐标系，否则 lookAt 会把轴心留在旧位置。
+      cesiumViewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
       cesiumViewer.camera.lookAt(focus, new Cesium.HeadingPitchRange(
         Cesium.Math.toRadians(orbitHeading),
         Cesium.Math.toRadians(orbitPitch),
@@ -620,7 +631,7 @@ window.CloseupGraphics = (function () {
         const spanM = canvas.clientHeight / Math.max(0.2, currentView.ppm || 1);
         const current = orbitRange || Math.max(80, spanM);
         const factor = e.deltaY < 0 ? 0.8 : 1.25;
-        orbitRange = Math.max(40, Math.min(14000, current * factor));
+        orbitRange = Math.max(16, Math.min(14000, current * factor));
         render(latestFrame, true);
         return;
       }
@@ -654,7 +665,7 @@ window.CloseupGraphics = (function () {
       if (cesiumViewer) {
         orbitUser = true;
         orbitHeading += dx * 0.4;
-        orbitPitch = Math.max(-78, Math.min(-18, orbitPitch + dy * 0.28));
+        orbitPitch = Math.max(-78, Math.min(-18, orbitPitch - dy * 0.28));
         render(latestFrame);
         return;
       }
