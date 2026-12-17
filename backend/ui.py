@@ -37,15 +37,23 @@ def mount_monitor(app: FastAPI) -> None:
             return FileResponse(path)
         return Response("window.RAILWAY_TDT_OFFLINE = null;", media_type="application/javascript")
 
+    allowed_assets = {
+        ("images", "01_dayang_sat.png"),
+        ("vehicles", "express.webp"),
+        ("models", "drone_for_agriculturelow_poly.glb"),
+        ("models", "dji_3_mini_pro.glb"),
+    }
+
     @app.get("/assets/{kind}/{filename}", include_in_schema=False)
     def asset(kind: str, filename: str) -> FileResponse:
-        """只放行页面用到的参考底图和列车图标。"""
-        if (kind, filename) not in {("images", "01_dayang_sat.png"), ("vehicles", "express.webp")}:
+        """只放行页面用到的参考底图、列车图标与 Cesium 三维无人机模型。"""
+        if (kind, filename) not in allowed_assets:
             raise HTTPException(status_code=404)
         path = ROOT / "assets" / kind / filename
         if not path.is_file():
             raise HTTPException(status_code=404)
-        return FileResponse(path)
+        media_type = "model/gltf-binary" if filename.endswith(".glb") else None
+        return FileResponse(path, media_type=media_type)
 
     for folder in ("css", "js", "vendor", "offline_map/tiles"):
         directory = ROOT / folder

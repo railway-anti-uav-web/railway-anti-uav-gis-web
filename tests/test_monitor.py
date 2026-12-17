@@ -66,12 +66,16 @@ class MonitorWeb(unittest.IsolatedAsyncioTestCase):
             page = await client.get("/monitor")
             self.assertEqual(page.status_code, 200)
             self.assertIn("js/monitor_reader.js", page.text)
-            for path in ("/js/monitor_reader.js", "/offline_map/catalog.js"):
+            self.assertIn("js/scene3d_view.js", page.text)
+            for path in ("/js/monitor_reader.js", "/js/cesium_shared.js", "/js/scene3d_view.js",
+                         "/offline_map/catalog.js", "/assets/models/drone_for_agriculturelow_poly.glb"):
                 self.assertEqual((await client.get(path)).status_code, 200)
             for path in ("/.git/config", "/backend/main.py", "/assets/images/test.txt", "/replays/private"):
                 self.assertEqual((await client.get(path)).status_code, 404)
             uri = "/api/v1/monitor/snapshot"
             data = await client.get(uri)
             self.assertEqual(data.headers["cache-control"], "no-store")
-            self.assertEqual(data.json()["source"], "python")
+            snap = data.json()
+            self.assertEqual(snap["source"], "python")
+            self.assertTrue(all("headingDeg" in t["lastObservation"] for t in snap["targets"]))
             self.assertEqual((await client.post(uri)).status_code, 405)

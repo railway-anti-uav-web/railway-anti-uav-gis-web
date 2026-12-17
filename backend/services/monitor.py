@@ -2,11 +2,12 @@
 
 from collections import defaultdict, deque
 from copy import copy, deepcopy
+from math import atan2, pi
 from threading import Lock
 from time import monotonic
 from uuid import uuid4
 
-from model_library.spatial import xy_to_ll
+from model_library.spatial import ll_to_xy, xy_to_ll
 from backend.engine import World
 from backend.engine.clock import START_SECONDS
 
@@ -19,6 +20,21 @@ from .entry.targets import sample_free_field, spawn, spawn_field_trial
 from .plan_service import enrich_plans_for_frame
 from .response import CONTACT_EVENTS, available, describe
 from .session import change_route, freeze, pilot_step, schedule_response
+
+
+def _heading_deg(trail: list[list[float]], pred_path: list[list[float]]) -> int:
+    """根据最近一段实测航迹或下一秒预测位移计算顺时针航向角（0–359°），供二维图标与 Cesium 三维机体姿态对齐。"""
+    p0, p1 = None, None
+    if len(trail) >= 2 and trail[-2] != trail[-1]:
+        p0, p1 = ll_to_xy(trail[-2]), ll_to_xy(trail[-1])
+    elif len(pred_path) >= 2 and pred_path[0] != pred_path[1]:
+        p0, p1 = ll_to_xy(pred_path[0]), ll_to_xy(pred_path[1])
+    if p0 is None or p1 is None:
+        return 0
+    dx, dy = p1.x - p0.x, p1.y - p0.y
+    if abs(dx) < 1e-4 and abs(dy) < 1e-4:
+        return 0
+    return round((atan2(dx, dy) * 180.0 / pi + 360.0) % 360.0) % 360
 
 
 def _event(row: dict, event_revs: dict | None = None) -> dict:
@@ -263,6 +279,7 @@ class Monitor:
             }
             target["lastObservation"] = {
                 "sec": observed, "coord": trail[-1], "positionXY": target["position"],
+                "headingDeg": _heading_deg(trail, prediction["pathLL"]),
                 "railDist": prediction["currentDist"], "jobLabel": job_map.get(
                     target.get("mode"), target["phase"]),
                 "mode": target.get("mode", "working"), "battery": target["battery"] if known else None,

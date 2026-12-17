@@ -534,6 +534,14 @@ window.CloseupGraphics = (function () {
       upsertLine(Cesium, "closeup-coop", pathCartesian(Cesium, coop, flightLift), "rgba(54, 211, 158, 0.9)", 2.2, true);
       upsertLine(Cesium, "closeup-trail", pathCartesian(Cesium, trail, flightLift), "#ffd54f", 3, false);
       upsertLine(Cesium, "closeup-forecast", pathCartesian(Cesium, forecast, flightLift), forecastCol, 3, true);
+      const beam = target.activeBeam;
+      const beamPositions = (beam?.fromCoord && nowLL)
+        ? Cesium.Cartesian3.fromDegreesArrayHeights([
+          beam.fromCoord[1], beam.fromCoord[0], llHeight(beam.fromCoord, 8),
+          nowLL[1], nowLL[0], llHeight(nowLL, flightLift)
+        ])
+        : null;
+      upsertLine(Cesium, "closeup-beam", beamPositions, beam?.color || "#69d8ff", 3.2, true);
 
       const flatField = [];
       for (const pair of target.fieldCoords || []) flatField.push(pair[1], pair[0]);
@@ -852,21 +860,23 @@ window.CloseupGraphics = (function () {
       // 6. 绘制选中无人机按比例机身、定向驱离作用波束与标识牌（机体与字母分离，绝不遮挡半块田）
       const us = xyToScreen(view.obsXY, w, h, view);
       if (target.activeBeam) {
-        const fromXY = physics.llToXY(target.activeBeam.fromCoord);
-        const fs = xyToScreen(fromXY, w, h, view);
         ctx.save();
-        ctx.beginPath();
-        ctx.moveTo(fs.x, fs.y);
-        ctx.lineTo(us.x, us.y);
-        ctx.strokeStyle = target.activeBeam.color;
-        ctx.globalAlpha = 0.24;
-        ctx.lineWidth = 8;
-        ctx.stroke();
+        if (!show3d) {
+          const fromXY = physics.llToXY(target.activeBeam.fromCoord);
+          const fs = xyToScreen(fromXY, w, h, view);
+          ctx.beginPath();
+          ctx.moveTo(fs.x, fs.y);
+          ctx.lineTo(us.x, us.y);
+          ctx.strokeStyle = target.activeBeam.color;
+          ctx.globalAlpha = 0.24;
+          ctx.lineWidth = 8;
+          ctx.stroke();
 
-        ctx.globalAlpha = 0.95;
-        ctx.setLineDash([7, 5]);
-        ctx.lineWidth = 2.4;
-        ctx.stroke();
+          ctx.globalAlpha = 0.95;
+          ctx.setLineDash([7, 5]);
+          ctx.lineWidth = 2.4;
+          ctx.stroke();
+        }
 
         // 在目标旁侧标出当前生效手段与实时功率
         const beamTag = `${target.activeBeam.methodName} · ${target.activeBeam.powerPct}%`;
