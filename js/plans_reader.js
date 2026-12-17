@@ -8,6 +8,130 @@ window.createPlansReader = function createPlansReader(hooks = {}) {
   const candidateFields = window.CANDIDATE_FIELDS || [];
   let sortByPriority = true;
   let submitting = false;
+  let activeOriginFilter = "live";
+  let lakeEventsCache = [];
+  let lastLakePollMs = 0;
+
+  const ORIGIN_META = {
+    external_uom: { label: "外部 UOM", cls: "is-ext" },
+    operator_action: { label: "值班处置", cls: "is-op" },
+    drill_injection: { label: "演练输入", cls: "is-drill" },
+    system_model: { label: "模型事件", cls: "" }
+  };
+
+  function formatBytes(bytes) {
+    const n = Number(bytes || 0);
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  async function refreshLakeStatus(force = false) {
+    const nowMs = performance.now();
+    if (!force && nowMs - lastLakePollMs < 4000) return;
+    lastLakePollMs = nowMs;
+    try {
+      const res = await fetch("/api/v1/lake/status", { cache: "no-store" });
+      if (!res.ok) return;
+      const st = await res.json();
+      renderLakeStatus(st);
+      if (activeOriginFilter !== "live") {
+        await fetchPersistedEvents(activeOriginFilter);
+      }
+    } catch (_err) {
+      // 忽略瞬时网络抖动，由主轮询统一提示断线
+    }
+  }
+
+  function renderLakeStatus(st) {
+    const box = el("lakeMetricsBox");
+    const sbBox = el("lakeSandboxRunsList");
+    if (!box || !st) return;
+    const br = st.bronze || {};
+    const sv = st.silver || {};
+    const gd = st.gold || {};
+    const byOrig = sv.eventsByOrigin || {};
+    const goldTime = gd.lastRefreshedAt ? gd.lastRefreshedAt.slice(11, 19) : "未生成";
+    setHtmlIfChanged(box, `
+      <div class="lake-tier-grid">
+        <div class="lake-tier-cell">
+          <span>原始接入层</span>
+          <strong>${br.rawRecords || 0} 条</strong>
+          <small>${br.streamFiles || 0} 流 · ${formatBytes(br.sizeBytes)}</small>
+        </div>
+        <div class="lake-tier-cell">
+          <span>结构化台账层</span>
+          <strong>${sv.plansTotal || 0} 计划 / ${sv.eventsTotal || 0} 事件</strong>
+          <small>${sv.frameCheckpoints || 0} 帧 · ${formatBytes(sv.sizeBytes)}</small>
+        </div>
+        <div class="lake-tier-cell">
+          <span>主题分析层</span>
+          <strong>${sv.sandboxRuns || 0} 沙盘归档</strong>
+          <small>集市 ${goldTime}</small>
+        </div>
+      </div>
+      <div class="lake-meta-line">
+        跨启动已保存：导入计划 <b>${sv.plansImported || 0}</b> 项 · 已改期 <b>${sv.plansRescheduled || 0}</b> 项 · 会话 <b>${sv.sessions || 0}</b> 场<br/>
+        来源区分：外部 UOM ${byOrig.external_uom || 0} · 值班处置 ${byOrig.operator_action || 0} · 演练输入 ${byOrig.drill_injection || 0} · 模型 ${byOrig.system_model || 0}
+      </div>
+    `);
+
+    if (sbBox) {
+      const runs = st.recentSandboxRuns || [];
+      if (!runs.length) {
+        setHtmlIfChanged(sbBox, "");
+      } else {
+        const items = runs.slice(0, 3).map(r => {
+          const pct = Math.round((r.p100 || 0) * 100);
+          return `
+            <div class="lake-sb-item" data-plan-sandbox="${r.fieldCode}" title="点击跳转推演沙盘查看该地块">
+              <span><b>${r.targetLabel || r.fieldCode}</b> · ${r.baselineLevel || "已评估"}（入100m ${pct}%）</span>
+              <span class="muted-hint">${r.recommendedMethod || "查看"}</span>
+            </div>
+          `;
+        }).join("");
+        setHtmlIfChanged(sbBox, `<div class="lake-sb-title">最近持久化沙盘推演</div>${items}`);
+      }
+    }
+  }
+
+  async function fetchPersistedEvents(filterKey) {
+    try {
+      const qs = filterKey !== "all" ? `?originType=${encodeURIComponent(filterKey)}&limit=80` : "?limit=80";
+      const res = await fetch(`/api/v1/lake/events${qs}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const body = await res.json();
+      lakeEventsCache = body.events || [];
+      renderArchiveEvents(hooks.getLiveFrame?.());
+    } catch (_err) {
+      // 保持当前列表不变
+    }
+  }
+
+  function renderArchiveEvents(frame) {
+    const listNode = el("archiveEventList");
+    if (!listNode) return;
+    const isLive = activeOriginFilter === "live";
+    const evList = isLive ? (frame?.archiveEvents || frame?.events || []) : lakeEventsCache;
+    const curSess = frame?.sessionId || "";
+    const archHtml = evList.map(ev => {
+      const orig = ev.originType ? ORIGIN_META[ev.originType] : null;
+      const origBadge = orig ? `<span class="evt-origin-tag ${orig.cls}">${orig.label}</span>` : "";
+      const crossSess = ev.sessionId && curSess && ev.sessionId !== curSess
+        ? `<span class="muted-hint" style="margin-left:4px;">[历史会话]</span>`
+        : "";
+      return `
+        <div class="event-item" data-arch-sec="${ev.sec}" data-arch-rev="${ev.revision ?? ""}" data-arch-target="${ev.targetId || ""}" data-arch-session="${ev.sessionId || ""}">
+          <div class="event-top">
+            <span>${origBadge}${ev.title}${crossSess}</span>
+            <span class="event-clock">${ev.clock}</span>
+          </div>
+          <div class="event-detail">${ev.detail || ""}</div>
+        </div>
+      `;
+    }).join("");
+    setHtmlIfChanged(listNode, archHtml || `<div class="muted-hint" style="padding:8px;">当前筛选条件下暂无持久化事件记录</div>`);
+  }
 
   function setHtmlIfChanged(node, html) {
     if (node && node.__lastHtml !== html) {
@@ -51,6 +175,7 @@ window.createPlansReader = function createPlansReader(hooks = {}) {
       if (data.frame) hooks.onAcceptFrame?.(data.frame);
       if (data.message) showNotice(data.message, !data.ok);
       else showNotice("");
+      refreshLakeStatus(true);
       return data;
     } catch (_err) {
       showNotice("与 Python 后端通信失败，请检查后端服务是否运行。", true);
@@ -182,8 +307,56 @@ window.createPlansReader = function createPlansReader(hooks = {}) {
 
     el("plansTableBody").addEventListener("click", handleActionClick);
     el("planPriorityBanner")?.addEventListener("click", handleActionClick);
+    el("lakeSandboxRunsList")?.addEventListener("click", e => {
+      const row = e.target.closest("[data-plan-sandbox]");
+      if (row) hooks.onJumpSandboxField?.(row.getAttribute("data-plan-sandbox"));
+    });
 
-    // 绑定右侧事件归档：按 sec + revision 精准跳回实时监测回看快照
+    // 数据湖主题集市刷新与初始台账复位按钮
+    el("btnRefreshGold")?.addEventListener("click", async () => {
+      try {
+        const res = await fetch("/api/v1/lake/export-gold", { method: "POST" });
+        const body = await res.json();
+        if (res.ok && body.status) {
+          renderLakeStatus(body.status);
+          showNotice("已刷新数据湖主题分析集市并落盘最新统计快照。", false);
+        }
+      } catch (_err) {
+        showNotice("刷新主题分析集市失败，请检查后端连接。", true);
+      }
+    });
+
+    el("btnResetLakePlans")?.addEventListener("click", async () => {
+      if (!window.confirm("确定清空跨启动保存的自定义导入与改期记录，恢复初始默认演练台账吗？")) return;
+      try {
+        const res = await fetch("/api/v1/lake/reset-plans", { method: "POST" });
+        const body = await res.json();
+        if (res.ok) {
+          if (body.frame) hooks.onAcceptFrame?.(body.frame);
+          if (body.status) renderLakeStatus(body.status);
+          showNotice(body.message || "已恢复初始默认演练台账。", false);
+        }
+      } catch (_err) {
+        showNotice("恢复初始台账失败，请检查后端连接。", true);
+      }
+    });
+
+    // 事件归档跨会话与数据来源筛选栏
+    el("lakeEventFilterBar")?.addEventListener("click", async e => {
+      const pill = e.target.closest("[data-lake-origin]");
+      if (!pill) return;
+      activeOriginFilter = pill.getAttribute("data-lake-origin") || "live";
+      el("lakeEventFilterBar").querySelectorAll(".lake-filter-pill").forEach(btn => {
+        btn.classList.toggle("is-on", btn === pill);
+      });
+      if (activeOriginFilter === "live") {
+        renderArchiveEvents(hooks.getLiveFrame?.());
+      } else {
+        await fetchPersistedEvents(activeOriginFilter);
+      }
+    });
+
+    // 绑定右侧事件归档：按 sec + revision + sessionId 精准跳回实时监测回看快照（支持跨启动历史会话）
     el("archiveEventList").addEventListener("pointerdown", e => {
       if (e.button !== 0) return;
       const item = e.target.closest("[data-arch-sec]");
@@ -192,7 +365,8 @@ window.createPlansReader = function createPlansReader(hooks = {}) {
       const tid = item.getAttribute("data-arch-target") || undefined;
       const revRaw = item.getAttribute("data-arch-rev");
       const rev = revRaw !== null && revRaw !== "" ? Number(revRaw) : undefined;
-      hooks.onSeekArchiveEvent?.(sec, tid, rev);
+      const sess = item.getAttribute("data-arch-session") || undefined;
+      hooks.onSeekArchiveEvent?.(sec, tid, rev, sess);
     });
   }
 
@@ -341,18 +515,9 @@ window.createPlansReader = function createPlansReader(hooks = {}) {
     }).join("");
     setHtmlIfChanged(el("plansTableBody"), rowsHtml);
 
-    // 右侧全量监测、驱离与计划协调事件归档（点击按 sec + revision 跳回现场历史回看）
-    const evList = frame.archiveEvents || frame.events || [];
-    const archHtml = evList.map(ev => `
-      <div class="event-item" data-arch-sec="${ev.sec}" data-arch-rev="${ev.revision ?? ""}" data-arch-target="${ev.targetId || ""}">
-        <div class="event-top">
-          <span>${ev.title}</span>
-          <span class="event-clock">${ev.clock}</span>
-        </div>
-        <div class="event-detail">${ev.detail || ""}</div>
-      </div>
-    `).join("");
-    setHtmlIfChanged(el("archiveEventList"), archHtml || `<div class="muted-hint" style="padding:8px;">暂无历史事件记录</div>`);
+    // 右侧全量监测、驱离与计划协调事件归档（支持本轮实时与数据湖跨启动来源过滤）
+    renderArchiveEvents(frame);
+    refreshLakeStatus(false);
   }
 
   initForm();

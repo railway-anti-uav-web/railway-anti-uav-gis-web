@@ -454,19 +454,20 @@ window.createMonitorReader = function createMonitorReader() {
     return send("control",{action,...fields});
   }
 
-  // 回看使用单独请求，传入 revision 时精准还原暂停同秒的某一步操作快照；拖动滑条按整秒浏览。
-  async function seekHistorySnapshot(second, targetId, revision) {
+  // 回看使用单独请求，传入 revision 时精准还原暂停同秒的某一步操作快照；支持传入持久化历史会话编号跨启动回看。
+  async function seekHistorySnapshot(second, targetId, revision, sessionOverride) {
     if (!live || sending || offline) return;
     historyRequest?.abort();
     const controller = historyRequest = new AbortController();
-    const session = live.sessionId;
+    const curSession = live.sessionId;
+    const session = sessionOverride || curSession;
     const revQuery = Number.isInteger(revision) ? "&revision="+revision : "";
     try {
-      const res = await fetch("/api/v1/monitor/history?session="+session+"&second="+Math.ceil(second)+revQuery,
+      const res = await fetch("/api/v1/monitor/history?session="+encodeURIComponent(session)+"&second="+Math.ceil(second)+revQuery,
                               {signal:controller.signal,cache:"no-store"});
       const frame = await res.json();
-      if (controller.signal.aborted || live.sessionId!==session) return;
-      if (!res.ok) return message("时刻超出本轮保留范围。");
+      if (controller.signal.aborted || live.sessionId!==curSession) return;
+      if (!res.ok) return message("时刻超出保留范围或该帧未归档。");
       const t = frame.targets.find(t=>t.id===(targetId||view.selectedTargetId));
       if (t) chosen={id:t.id,flightId:t.flightId};
       show(frame);

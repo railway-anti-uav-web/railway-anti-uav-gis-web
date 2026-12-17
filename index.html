@@ -676,13 +676,34 @@
           </div>
         </section>
 
-        <!-- 右侧监测与处置历史事件归档 -->
+        <!-- 右侧数据湖持久化档案与历史事件归档 -->
         <aside class="plans-archive">
+          <div class="panel-card lake-card sb-only-py" id="lakeStatusCard">
+            <header class="card-header">
+              <strong>数据湖与持久化档案</strong>
+              <div class="lake-head-btns">
+                <button type="button" class="btn-subtle btn-xs" id="btnRefreshGold">刷新集市</button>
+                <button type="button" class="btn-subtle btn-xs" id="btnResetLakePlans">恢复初始台账</button>
+              </div>
+            </header>
+            <div class="lake-metrics-box" id="lakeMetricsBox">
+              <span class="muted-hint">正在读取本地三层数据湖状态…</span>
+            </div>
+            <div class="lake-sb-box" id="lakeSandboxRunsList"></div>
+          </div>
+
           <div class="panel-card archive-card">
             <header class="card-header">
               <strong>监测与处置事件归档</strong>
               <span class="muted-hint">点击回看定位现场快照</span>
             </header>
+            <div class="lake-filter-bar sb-only-py" id="lakeEventFilterBar">
+              <button type="button" class="lake-filter-pill is-on" data-lake-origin="live">本轮实时</button>
+              <button type="button" class="lake-filter-pill" data-lake-origin="all">跨启动全量</button>
+              <button type="button" class="lake-filter-pill" data-lake-origin="external_uom">外部 UOM</button>
+              <button type="button" class="lake-filter-pill" data-lake-origin="operator_action">值班处置</button>
+              <button type="button" class="lake-filter-pill" data-lake-origin="drill_injection">演练输入</button>
+            </div>
             <div class="archive-list" id="archiveEventList"></div>
           </div>
         </aside>
@@ -724,16 +745,16 @@
   <script src="./vendor/leaflet.js"></script>
   <!-- 本机有离线瓦片时加载索引，克隆后可直接使用参考图。 -->
   <script src="./offline_map/catalog.js" onerror="window.RAILWAY_TDT_OFFLINE = null"></script>
-  <script src="./js/exercise_core.js?v=20261217c"></script>
-  <script src="./js/physics_engine.js?v=20261217c"></script>
-  <script src="./js/geo_data.js?v=20261217c"></script>
-  <script src="./js/candidate_fields_data.js?v=20261217c"></script>
-  <script src="./js/realtime_world.js?v=20261217c"></script>
-  <script src="./js/map_view.js?v=20261217c"></script>
-  <script src="./js/closeup_view.js?v=20261217c"></script>
-  <script src="./js/monitor_reader.js?v=20261217c"></script>
-  <script src="./js/sandbox_reader.js?v=20261217c"></script>
-  <script src="./js/plans_reader.js?v=20261217c"></script>
-  <script src="./js/app_controller.js?v=20261217c"></script>
+  <script src="./js/exercise_core.js?v=20261217d"></script>
+  <script src="./js/physics_engine.js?v=20261217d"></script>
+  <script src="./js/geo_data.js?v=20261217d"></script>
+  <script src="./js/candidate_fields_data.js?v=20261217d"></script>
+  <script src="./js/realtime_world.js?v=20261217d"></script>
+  <script src="./js/map_view.js?v=20261217d"></script>
+  <script src="./js/closeup_view.js?v=20261217d"></script>
+  <script src="./js/monitor_reader.js?v=20261217d"></script>
+  <script src="./js/sandbox_reader.js?v=20261217d"></script>
+  <script src="./js/plans_reader.js?v=20261217d"></script>
+  <script src="./js/app_controller.js?v=20261217d"></script>
 </body>
 </html>

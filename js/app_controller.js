@@ -938,9 +938,9 @@
         switchPage("sandbox");
         sandboxReader?.openWithField(fieldCode);
       },
-      onSeekArchiveEvent(sec, targetId, rev) {
+      onSeekArchiveEvent(sec, targetId, rev, sessionId) {
         switchPage("monitor");
-        world.seekHistorySnapshot(sec, targetId, rev);
+        world.seekHistorySnapshot(sec, targetId, rev, sessionId);
       }
     });
     world.start(frame => {
