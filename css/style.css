@@ -2130,3 +2130,89 @@ body.python-monitor #pageSandbox .slider-row { grid-template-columns:58px minmax
 .evt-origin-tag.is-ext { border-color:rgba(54,211,158,0.5); color:#8bf5cb; }
 .evt-origin-tag.is-op { border-color:rgba(76,196,255,0.5); color:#8ee0ff; }
 .evt-origin-tag.is-drill { border-color:rgba(245,200,76,0.5); color:#ffe08a; }
+
+/* ==================== 面板按需收起与一键全屏视野控制 ==================== */
+.panel-popover { min-width: 214px; }
+.panel-quick-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; }
+#btnPanelMenu.has-collapsed {
+  border-color: rgba(60, 200, 255, 0.68);
+  color: #96e4ff;
+  background: rgba(20, 56, 86, 0.72);
+}
+
+.panel-restore-chip {
+  position: absolute;
+  z-index: 675;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(60, 200, 255, 0.52);
+  background: rgba(9, 21, 34, 0.90);
+  color: #bfeaff;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
+}
+.panel-restore-chip:hover {
+  background: rgba(20, 50, 78, 0.96);
+  color: #ffffff;
+}
+.panel-restore-chip.pos-bl { left: 12px; bottom: 54px; }
+.panel-restore-chip.pos-tr { top: 12px; right: 12px; }
+
+.floating-expand-all {
+  position: fixed;
+  right: 14px;
+  bottom: 14px;
+  z-index: 920;
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(60, 200, 255, 0.72);
+  background: rgba(11, 30, 48, 0.92);
+  color: #dff5ff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+.floating-expand-all:hover {
+  background: rgba(22, 58, 90, 0.98);
+  color: #ffffff;
+}
+
+body.hide-panel-hud .corridor-hud,
+body.hide-panel-hud .scene3d-banner {
+  display: none !important;
+}
+
+body.hide-panel-closeup #closeupCard {
+  display: none !important;
+}
+
+body.hide-panel-drawer #externalDrawer {
+  display: none !important;
+}
+body.hide-panel-drawer .closeup-card,
+body.hide-panel-drawer .panel-restore-chip.pos-bl {
+  bottom: 12px;
+}
+
+body.hide-panel-right #pageMonitor,
+body.hide-panel-right #pageScene3d {
+  grid-template-columns: minmax(0, 1fr) !important;
+}
+body.hide-panel-right .monitor-sidebar,
+body.hide-panel-right .scene3d-side {
+  display: none !important;
+}
+
+body.hide-panel-sandbox .sandbox-layout,
+body.python-monitor.hide-panel-sandbox .sandbox-layout {
+  grid-template-columns: minmax(0, 1fr) !important;
+}
+body.hide-panel-sandbox .sandbox-controls,
+body.hide-panel-sandbox .sandbox-cards-col {
+  display: none !important;
+}

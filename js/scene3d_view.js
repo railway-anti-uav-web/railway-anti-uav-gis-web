@@ -571,5 +571,14 @@ window.createScene3dView = function createScene3dView(options) {
   });
   document.getElementById("btnSceneTop")?.addEventListener("click", () => flyTop());
 
-  return { open, render };
+  return {
+    open,
+    render,
+    resize() {
+      if (viewer) {
+        viewer.resize();
+        viewer.scene.requestRender();
+      }
+    }
+  };
 };

@@ -1012,6 +1012,7 @@ window.createSandboxReader = function createSandboxReader(hooks = {}) {
     openWithLiveTarget,
     openWithField,
     onEnterPage,
+    redraw: () => { if (baseline) renderAll(); },
     refreshTargets: () => syncLiveTargetDropdown()
   };
 };

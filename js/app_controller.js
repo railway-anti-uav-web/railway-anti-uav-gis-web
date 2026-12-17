@@ -167,17 +167,148 @@
 
   const btnLayerMenu = document.getElementById("btnLayerMenu");
   const layerPopover = document.getElementById("layerPopover");
+  const btnPanelMenu = document.getElementById("btnPanelMenu");
+  const panelPopover = document.getElementById("panelPopover");
+  const btnRestoreCloseup = document.getElementById("btnRestoreCloseup");
+  const btnRestoreMonitorSide = document.getElementById("btnRestoreMonitorSide");
+  const btnToggleScene3dSide = document.getElementById("btnToggleScene3dSide");
+  const btnFloatingExpandAll = document.getElementById("btnFloatingExpandAll");
+
+  // 界面各区域面板显隐状态（支持勾选单项收起或一键全部收起进入纯净大屏视野）
+  const panelVisibility = {
+    hud: true,
+    closeup: true,
+    drawer: true,
+    right: true,
+    sandbox: true
+  };
+
+  function refreshActiveStageSize() {
+    requestAnimationFrame(() => {
+      const frame = world.getViewFrame();
+      if (activePage === "monitor") {
+        corridorMap.map.invalidateSize({ animate: false });
+        if (frame && panelVisibility.closeup) closeupView.render(frame);
+      } else if (activePage === "scene3d") {
+        scene3dView.resize?.();
+      } else if (activePage === "sandbox") {
+        if (backendMode) sandboxReader?.redraw?.();
+        else if (typeof runSandboxSimulation === "function") runSandboxSimulation();
+      }
+    });
+  }
+
+  function applyPanelVisibility() {
+    const keys = Object.keys(panelVisibility);
+    let hiddenCount = 0;
+    for (const key of keys) {
+      const visible = Boolean(panelVisibility[key]);
+      if (!visible) hiddenCount += 1;
+      document.body.classList.toggle(`hide-panel-${key}`, !visible);
+      const chk = panelPopover?.querySelector(`input[data-panel="${key}"]`);
+      if (chk) chk.checked = visible;
+    }
+    const allHidden = hiddenCount === keys.length;
+    if (btnPanelMenu) {
+      btnPanelMenu.classList.toggle("has-collapsed", hiddenCount > 0);
+      btnPanelMenu.textContent = allHidden ? "面板 · 已全收起" : hiddenCount > 0 ? `面板 · 已收起${hiddenCount}` : "面板";
+    }
+    if (btnRestoreCloseup) btnRestoreCloseup.hidden = panelVisibility.closeup || allHidden;
+    if (btnRestoreMonitorSide) btnRestoreMonitorSide.hidden = panelVisibility.right || allHidden;
+    if (btnToggleScene3dSide) btnToggleScene3dSide.textContent = panelVisibility.right ? "收起侧栏" : "展开侧栏";
+    if (btnFloatingExpandAll) btnFloatingExpandAll.hidden = !allHidden;
+    refreshActiveStageSize();
+  }
+
+  function setAllPanelsVisible(visible) {
+    for (const key of Object.keys(panelVisibility)) {
+      panelVisibility[key] = visible;
+    }
+    if (visible && closeupCard.classList.contains("is-expanded")) {
+      closeupCard.classList.remove("is-expanded");
+      btnCloseupExpand.textContent = "放大";
+    }
+    applyPanelVisibility();
+  }
+
   btnLayerMenu.addEventListener("click", e => {
     e.stopPropagation();
+    if (panelPopover && !panelPopover.hidden) {
+      panelPopover.hidden = true;
+      btnPanelMenu?.setAttribute("aria-expanded", "false");
+    }
     const willOpen = layerPopover.hidden;
     layerPopover.hidden = !willOpen;
     btnLayerMenu.setAttribute("aria-expanded", String(willOpen));
   });
+
+  btnPanelMenu?.addEventListener("click", e => {
+    e.stopPropagation();
+    if (!layerPopover.hidden) {
+      layerPopover.hidden = true;
+      btnLayerMenu.setAttribute("aria-expanded", "false");
+    }
+    const willOpen = panelPopover.hidden;
+    panelPopover.hidden = !willOpen;
+    btnPanelMenu.setAttribute("aria-expanded", String(willOpen));
+  });
+
   document.addEventListener("click", e => {
     if (!layerPopover.hidden && !layerPopover.contains(e.target) && e.target !== btnLayerMenu) {
       layerPopover.hidden = true;
       btnLayerMenu.setAttribute("aria-expanded", "false");
     }
+    if (panelPopover && !panelPopover.hidden && !panelPopover.contains(e.target) && e.target !== btnPanelMenu) {
+      panelPopover.hidden = true;
+      btnPanelMenu?.setAttribute("aria-expanded", "false");
+    }
+  });
+
+  panelPopover?.querySelectorAll("input[data-panel]").forEach(chk => {
+    chk.addEventListener("change", () => {
+      panelVisibility[chk.dataset.panel] = chk.checked;
+      applyPanelVisibility();
+    });
+  });
+  document.getElementById("btnCollapseAllPanels")?.addEventListener("click", () => {
+    setAllPanelsVisible(false);
+    panelPopover.hidden = true;
+    btnPanelMenu?.setAttribute("aria-expanded", "false");
+  });
+  document.getElementById("btnExpandAllPanels")?.addEventListener("click", () => {
+    setAllPanelsVisible(true);
+    panelPopover.hidden = true;
+    btnPanelMenu?.setAttribute("aria-expanded", "false");
+  });
+  btnFloatingExpandAll?.addEventListener("click", () => setAllPanelsVisible(true));
+  document.getElementById("btnCloseupCollapse")?.addEventListener("click", () => {
+    if (closeupCard.classList.contains("is-expanded")) {
+      closeupCard.classList.remove("is-expanded");
+      btnCloseupExpand.textContent = "放大";
+    }
+    panelVisibility.closeup = false;
+    applyPanelVisibility();
+  });
+  btnRestoreCloseup?.addEventListener("click", () => {
+    panelVisibility.closeup = true;
+    applyPanelVisibility();
+  });
+  btnRestoreMonitorSide?.addEventListener("click", () => {
+    panelVisibility.right = true;
+    applyPanelVisibility();
+  });
+  btnToggleScene3dSide?.addEventListener("click", () => {
+    panelVisibility.right = !panelVisibility.right;
+    applyPanelVisibility();
+  });
+  document.querySelectorAll("[data-collapse-panel]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const key = btn.getAttribute("data-collapse-panel");
+      if (key in panelVisibility) {
+        panelVisibility[key] = false;
+        applyPanelVisibility();
+      }
+    });
   });
 
   layerPopover.querySelectorAll("input[data-layer]").forEach(chk => {
@@ -233,6 +364,10 @@
   btnToggleDrawer.addEventListener("click", () => setDrawerExpanded(drawerBody.hidden));
   document.getElementById("topWindChip").addEventListener("click", () => {
     if (activePage !== "monitor") switchPage("monitor");
+    if (!panelVisibility.drawer) {
+      panelVisibility.drawer = true;
+      applyPanelVisibility();
+    }
     setDrawerExpanded(true);
   });
 

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>铁路低空安全监测与预测系统 · 三河站—大杨家坳段</title>
   <link rel="stylesheet" href="./vendor/leaflet.css" />
-  <link rel="stylesheet" href="./css/style.css?v=20261217c" />
+  <link rel="stylesheet" href="./css/style.css?v=20261217f" />
 </head>
 <body>
   <div class="app-shell">
@@ -71,6 +71,24 @@
             <label class="check-row"><input type="radio" name="baseTileMode" value="online" checked /> <span>天地图在线服务</span></label>
             <label class="check-row"><input type="radio" name="baseTileMode" value="offline" /> <span>天地图离线影像</span></label>
             <div class="tile-source-note" id="tileSourceStatus">当前底图：天地图在线影像服务</div>
+          </div>
+        </div>
+
+        <!-- 面板显隐与一键全部收起菜单 -->
+        <div class="popover-anchor">
+          <button type="button" class="btn-subtle btn-compact" id="btnPanelMenu" aria-expanded="false">面板</button>
+          <div class="layer-popover panel-popover" id="panelPopover" hidden>
+            <div class="popover-title">界面面板显隐</div>
+            <div class="panel-quick-btns">
+              <button type="button" class="btn-primary btn-xs" id="btnCollapseAllPanels">全部收起</button>
+              <button type="button" class="btn-subtle btn-xs" id="btnExpandAllPanels">全部展开</button>
+            </div>
+            <div class="popover-divider"></div>
+            <label class="check-row"><input type="checkbox" data-panel="hud" checked /> <span>顶部态势浮条</span></label>
+            <label class="check-row"><input type="checkbox" data-panel="closeup" checked /> <span>左下近景预测窗</span></label>
+            <label class="check-row"><input type="checkbox" data-panel="drawer" checked /> <span>底部场景输入栏</span></label>
+            <label class="check-row"><input type="checkbox" data-panel="right" checked /> <span>右侧监测与三维侧栏</span></label>
+            <label class="check-row"><input type="checkbox" data-panel="sandbox" checked /> <span>沙盘左右推演面板</span></label>
           </div>
         </div>
 
@@ -142,6 +160,7 @@
               <button type="button" class="btn-chip is-active" id="btnCloseupOverview" title="同屏查看作业地块、无人机与附近地面铁路">田块与铁路同屏</button>
               <button type="button" class="btn-chip" id="btnCloseupFollow" title="以选中无人机为中心近距跟随">跟随目标</button>
               <button type="button" class="btn-chip" id="btnCloseupExpand" title="放大或还原局部预测窗口">放大</button>
+              <button type="button" class="btn-chip" id="btnCloseupCollapse" title="收起左下近景预测窗">收起</button>
             </div>
           </header>
           <div class="closeup-canvas-wrap" id="closeupStage">
@@ -156,6 +175,10 @@
             <span class="closeup-hint">滚轮缩放 · 拖拽旋转</span>
           </footer>
         </section>
+
+        <!-- 子面板收起后的轻量快捷展开胶囊 -->
+        <button type="button" class="panel-restore-chip pos-bl" id="btnRestoreCloseup" hidden>▴ 展开近景窗</button>
+        <button type="button" class="panel-restore-chip pos-tr" id="btnRestoreMonitorSide" hidden>◂ 展开右侧栏</button>
 
         <!-- 底部可折叠外部输入与场景控制抽屉（严格与值守席业务面板物理隔离） -->
         <section class="external-drawer" id="externalDrawer">
@@ -272,6 +295,7 @@
             <div class="focus-tags">
               <span class="focus-tag sys-focus" id="sysRecommendTag">系统优先关注 B</span>
               <span class="focus-tag usr-focus" id="userViewingTag">当前查看 B</span>
+              <button type="button" class="btn-subtle btn-xs" data-collapse-panel="right" title="收起右侧决策面板">收起 ▸</button>
             </div>
           </header>
           <div class="target-queue" id="targetQueueList" role="listbox" aria-label="在空目标列表"></div>
@@ -725,13 +749,17 @@
           <button type="button" class="btn-subtle btn-compact" id="btnSceneCorridor">走廊视角</button>
           <button type="button" class="btn-subtle btn-compact" id="btnSceneFollow">跟随选中</button>
           <button type="button" class="btn-subtle btn-compact" id="btnSceneTop">俯视</button>
+          <button type="button" class="btn-subtle btn-compact" id="btnToggleScene3dSide">收起侧栏</button>
         </div>
       </div>
       <aside class="scene3d-side">
         <div class="panel-card scene3d-card">
           <header class="card-header">
             <strong>三维态势</strong>
-            <span class="muted-hint" id="scene3dClock">—</span>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span class="muted-hint" id="scene3dClock">—</span>
+              <button type="button" class="btn-subtle btn-xs" data-collapse-panel="right" title="收起右侧三维态势栏">收起 ▸</button>
+            </div>
           </header>
           <div class="scene3d-readout" id="scene3dReadout">
             <p class="muted-hint">场景与实时监测使用同一份状态。高度是相对椭球面的固定作业高度，还没有真实地形。</p>
@@ -739,6 +767,9 @@
         </div>
       </aside>
     </main>
+
+    <!-- 全部面板收起时的悬浮一键恢复按钮 -->
+    <button type="button" class="floating-expand-all" id="btnFloatingExpandAll" hidden>展开全部面板</button>
 
     <!-- 地图维护与坐标拾取弹窗（默认收起，不干扰日常监测界面） -->
     <div class="modal-backdrop" id="maintModal" hidden>
@@ -775,18 +806,18 @@
   <script src="./vendor/leaflet.js"></script>
   <!-- 本机有离线瓦片时加载索引，克隆后可直接使用参考图。 -->
   <script src="./offline_map/catalog.js" onerror="window.RAILWAY_TDT_OFFLINE = null"></script>
-  <script src="./js/exercise_core.js?v=20261217e"></script>
-  <script src="./js/physics_engine.js?v=20261217e"></script>
-  <script src="./js/geo_data.js?v=20261217e"></script>
-  <script src="./js/candidate_fields_data.js?v=20261217e"></script>
-  <script src="./js/realtime_world.js?v=20261217e"></script>
-  <script src="./js/map_view.js?v=20261217e"></script>
-  <script src="./js/cesium_shared.js?v=20261217e"></script>
-  <script src="./js/closeup_view.js?v=20261217e"></script>
-  <script src="./js/scene3d_view.js?v=20261217e"></script>
-  <script src="./js/monitor_reader.js?v=20261217e"></script>
-  <script src="./js/sandbox_reader.js?v=20261217e"></script>
-  <script src="./js/plans_reader.js?v=20261217e"></script>
-  <script src="./js/app_controller.js?v=20261217e"></script>
+  <script src="./js/exercise_core.js?v=20261217f"></script>
+  <script src="./js/physics_engine.js?v=20261217f"></script>
+  <script src="./js/geo_data.js?v=20261217f"></script>
+  <script src="./js/candidate_fields_data.js?v=20261217f"></script>
+  <script src="./js/realtime_world.js?v=20261217f"></script>
+  <script src="./js/map_view.js?v=20261217f"></script>
+  <script src="./js/cesium_shared.js?v=20261217f"></script>
+  <script src="./js/closeup_view.js?v=20261217f"></script>
+  <script src="./js/scene3d_view.js?v=20261217f"></script>
+  <script src="./js/monitor_reader.js?v=20261217f"></script>
+  <script src="./js/sandbox_reader.js?v=20261217f"></script>
+  <script src="./js/plans_reader.js?v=20261217f"></script>
+  <script src="./js/app_controller.js?v=20261217f"></script>
 </body>
 </html>
