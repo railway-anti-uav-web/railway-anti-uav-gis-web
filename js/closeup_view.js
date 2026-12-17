@@ -665,7 +665,10 @@ window.CloseupGraphics = (function () {
       if (cesiumViewer) {
         orbitUser = true;
         orbitHeading += dx * 0.4;
-        orbitPitch = Math.max(-78, Math.min(-18, orbitPitch - dy * 0.28));
+        // 近处可以抬头到水平以上，拉远时仍留在地面之上。
+        const span = Math.max(16, orbitRange || 42);
+        const upLimit = Math.min(35, Math.asin(Math.min(1, 24 / span)) * 180 / Math.PI);
+        orbitPitch = Math.max(-89, Math.min(upLimit, orbitPitch - dy * 0.28));
         render(latestFrame);
         return;
       }
