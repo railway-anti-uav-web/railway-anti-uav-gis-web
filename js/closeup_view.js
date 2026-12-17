@@ -156,8 +156,14 @@ window.CloseupGraphics = (function () {
     ctx.stroke();
   }
 
-  // 将局部米制坐标投影到当前画布像素坐标
+  // 三维近景打开时，标注改走相机投影，仍然画在原来的透明画布上。
+  let projectXY = null;
+
   function xyToScreen(pt, w, h, view) {
+    if (projectXY) {
+      const projected = projectXY(pt);
+      if (projected) return projected;
+    }
     return {
       x: w / 2 + (pt.x - view.cx) * view.ppm,
       y: h / 2 - (pt.y - view.cy) * view.ppm
@@ -304,6 +310,292 @@ window.CloseupGraphics = (function () {
     let downOrigin = { x: 0, y: 0 };
     let dragLast = { x: 0, y: 0 };
     let currentView = { cx: -1605, cy: -22, ppm: 1.35 };
+    let cesiumViewer = null;
+    let cesiumStarting = false;
+    let closeupStatic = false;
+    let lookFocus = null;
+    let last3dAt = 0;
+    let orbitHeading = 40;
+    let orbitPitch = -42;
+    let orbitUser = false;
+    const DRONE_URI = "./assets/models/drone_for_agriculturelow_poly.glb";
+
+    function groundAt(lng, lat) {
+      const Cesium = window.Cesium;
+      if (!Cesium || !window.RailwayCesium) return null;
+      return window.RailwayCesium.sampleGround(Cesium, lng, lat);
+    }
+
+    function llHeight(ll, lift) {
+      const g = groundAt(ll[1], ll[0]);
+      return (g == null ? 180 : g) + lift;
+    }
+
+    function pathCartesian(Cesium, pathLL, lift) {
+      const flat = [];
+      for (const pair of pathLL || []) {
+        flat.push(pair[1], pair[0], llHeight(pair, lift));
+      }
+      if (flat.length < 6) return null;
+      return Cesium.Cartesian3.fromDegreesArrayHeights(flat);
+    }
+
+    function upsertLine(Cesium, id, positions, css, width, dashed) {
+      let entity = cesiumViewer.entities.getById(id);
+      if (!positions) {
+        if (entity) cesiumViewer.entities.remove(entity);
+        return;
+      }
+      const color = Cesium.Color.fromCssColorString(css);
+      if (!entity) {
+        cesiumViewer.entities.add({
+          id,
+          polyline: {
+            positions,
+            width,
+            arcType: Cesium.ArcType.NONE,
+            material: dashed
+              ? new Cesium.PolylineDashMaterialProperty({ color, dashLength: 16 })
+              : color
+          }
+        });
+        return;
+      }
+      if (entity.polyline.positions?.setValue) entity.polyline.positions.setValue(positions);
+      else entity.polyline.positions = positions;
+      const material = entity.polyline.material;
+      if (dashed && material?.color?.setValue) material.color.setValue(color);
+      else if (!dashed) entity.polyline.material = color;
+    }
+
+    function buildCloseupStatic(Cesium) {
+      if (closeupStatic) return;
+      const lines = [
+        ["closeup-rail-west", geo.westExposedLine, "#f4f7fb", 4],
+        ["closeup-rail-east", geo.exposedRailwayLine, "#f4f7fb", 4],
+        ["closeup-rail-tunnel", geo.tunnelExemptLine, "#9eb4c8", 2]
+      ];
+      for (const [id, line, css, width] of lines) {
+        const flat = [];
+        for (const pair of line || []) flat.push(pair[1], pair[0]);
+        if (flat.length < 4) continue;
+        cesiumViewer.entities.add({
+          id,
+          polyline: {
+            positions: Cesium.Cartesian3.fromDegreesArray(flat),
+            width,
+            clampToGround: true,
+            material: Cesium.Color.fromCssColorString(css),
+            arcType: Cesium.ArcType.GEODESIC
+          }
+        });
+      }
+      for (const line of [geo.westExposedLine, geo.exposedRailwayLine]) {
+        const flat = [];
+        for (const pair of line || []) flat.push(pair[1], pair[0]);
+        if (flat.length < 4) continue;
+        const positions = Cesium.Cartesian3.fromDegreesArray(flat);
+        cesiumViewer.entities.add({
+          corridor: {
+            positions,
+            width: 200,
+            material: Cesium.Color.fromCssColorString("#ff9f43").withAlpha(0.18),
+            classificationType: Cesium.ClassificationType.TERRAIN
+          }
+        });
+        cesiumViewer.entities.add({
+          corridor: {
+            positions,
+            width: 60,
+            material: Cesium.Color.fromCssColorString("#ff5a67").withAlpha(0.24),
+            classificationType: Cesium.ClassificationType.TERRAIN
+          }
+        });
+      }
+      closeupStatic = true;
+    }
+
+    function createCloseupViewer(host) {
+      const Cesium = window.Cesium;
+      const provider = geo.tdtToken
+        ? new Cesium.UrlTemplateImageryProvider({
+          url: "https://t{s}.tianditu.gov.cn/DataServer?T=img_w&x={x}&y={y}&l={z}&tk=" + geo.tdtToken,
+          subdomains: ["0", "1", "2", "3", "4", "5", "6", "7"],
+          tilingScheme: new Cesium.WebMercatorTilingScheme(),
+          maximumLevel: 16,
+          credit: "天地图"
+        })
+        : window.RailwayCesium.imageryProvider(Cesium);
+      const viewerOptions = {
+        animation: false,
+        timeline: false,
+        baseLayerPicker: false,
+        geocoder: false,
+        homeButton: false,
+        sceneModePicker: false,
+        navigationHelpButton: false,
+        fullscreenButton: false,
+        infoBox: false,
+        selectionIndicator: false,
+        terrainProvider: window.RailwayCesium.terrainProvider(Cesium, geo.tdtToken)
+      };
+      if (typeof Cesium.ImageryLayer === "function") {
+        viewerOptions.baseLayer = new Cesium.ImageryLayer(provider);
+      } else {
+        viewerOptions.imageryProvider = provider;
+      }
+      const created = new Cesium.Viewer(host, viewerOptions);
+      created.scene.globe.depthTestAgainstTerrain = true;
+      created.scene.globe.maximumScreenSpaceError = 4;
+      created.scene.globe.baseColor = Cesium.Color.fromCssColorString("#16324a");
+      created.camera.frustum.fov = Cesium.Math.toRadians(40);
+      created.scene.screenSpaceCameraController.enableInputs = false;
+      created.scene.requestRenderMode = true;
+      created.scene.maximumRenderTimeChange = Infinity;
+      const lines = [geo.westExposedLine, geo.exposedRailwayLine, geo.tunnelExemptLine];
+      let west = 180;
+      let east = -180;
+      let south = 90;
+      let north = -90;
+      for (const line of lines) {
+        for (const pair of line || []) {
+          south = Math.min(south, pair[0]);
+          north = Math.max(north, pair[0]);
+          west = Math.min(west, pair[1]);
+          east = Math.max(east, pair[1]);
+        }
+      }
+      created.scene.globe.cartographicLimitRectangle = Cesium.Rectangle.fromDegrees(
+        west - 0.16, south - 0.12, east + 0.16, north + 0.12
+      );
+      if (typeof ResizeObserver === "function") {
+        const observer = new ResizeObserver(() => {
+          created.resize();
+          created.scene.requestRender();
+        });
+        observer.observe(host);
+      }
+      return created;
+    }
+
+    function ensureCloseupCesium() {
+      if (cesiumViewer || cesiumStarting || !window.RailwayCesium) return;
+      const host = document.getElementById("closeupCesium");
+      if (!host) return;
+      cesiumStarting = true;
+      window.RailwayCesium.load().then(() => {
+        cesiumViewer = createCloseupViewer(host);
+        buildCloseupStatic(window.Cesium);
+        cesiumStarting = false;
+        render(latestFrame);
+      }).catch(() => {
+        cesiumStarting = false;
+      });
+    }
+
+    function aimCloseup(target, view) {
+      const Cesium = window.Cesium;
+      const ll = physics.xyToLL({ x: view.cx, y: view.cy });
+      const focus = Cesium.Cartesian3.fromDegrees(ll[1], ll[0], llHeight(ll, 2));
+      lookFocus = focus;
+      if (!orbitUser) {
+        if (cameraMode === "follow") {
+          orbitHeading = target.lastObservation?.headingDeg || 40;
+          orbitPitch = -40;
+        } else {
+          orbitHeading = 40;
+          orbitPitch = -42;
+        }
+      }
+      const spanM = canvas.clientHeight / Math.max(0.35, view.ppm);
+      const range = Math.max(cameraMode === "follow" ? 240 : 320, spanM * (cameraMode === "follow" ? 1.05 : 1.2));
+      cesiumViewer.camera.lookAt(focus, new Cesium.HeadingPitchRange(
+        Cesium.Math.toRadians(orbitHeading),
+        Cesium.Math.toRadians(orbitPitch),
+        range
+      ));
+    }
+
+    function updateCloseupScene(target) {
+      const Cesium = window.Cesium;
+      const forecastCol = target.risk?.rank >= 4 ? "#ff5a67" : target.risk?.rank === 3 ? "#ff9f43" : "#47dcff";
+      const nowLL = target.lastObservation.coord;
+      const flightLift = (target.lastObservation.mode === "controlled_landed" || target.lastObservation.mode === "forced_landed") ? 1.2 : 28;
+      const trail = (target.observedTrail || []).slice();
+      const trailEnd = trail[trail.length - 1];
+      if (!trailEnd || trailEnd[0] !== nowLL[0] || trailEnd[1] !== nowLL[1]) trail.push(nowLL.slice());
+      const forecast = (target.prediction?.pathLL || []).slice();
+      const forecastStart = forecast[0];
+      if (!forecastStart || forecastStart[0] !== nowLL[0] || forecastStart[1] !== nowLL[1]) forecast.unshift(nowLL.slice());
+      upsertLine(Cesium, "closeup-prev", pathCartesian(Cesium, target.previousPrediction?.pathLL, flightLift), "rgba(186, 156, 235, 0.9)", 2, true);
+      const coop = (target.response?.comparison || target.risk?.rank >= 3) && target.disposition?.stage !== "cleared"
+        ? target.prediction?.cooperative?.pathLL
+        : null;
+      upsertLine(Cesium, "closeup-coop", pathCartesian(Cesium, coop, flightLift), "rgba(54, 211, 158, 0.9)", 2.2, true);
+      upsertLine(Cesium, "closeup-trail", pathCartesian(Cesium, trail, flightLift), "#ffd54f", 3, false);
+      upsertLine(Cesium, "closeup-forecast", pathCartesian(Cesium, forecast, flightLift), forecastCol, 3, true);
+
+      const flatField = [];
+      for (const pair of target.fieldCoords || []) flatField.push(pair[1], pair[0]);
+      let field = cesiumViewer.entities.getById("closeup-field");
+      if (flatField.length >= 6) {
+        const hierarchy = new Cesium.PolygonHierarchy(Cesium.Cartesian3.fromDegreesArray(flatField));
+        if (!field) {
+          cesiumViewer.entities.add({
+            id: "closeup-field",
+            polygon: {
+              hierarchy,
+              material: Cesium.Color.fromCssColorString("#3cc8ff").withAlpha(0.16),
+              classificationType: Cesium.ClassificationType.TERRAIN
+            }
+          });
+        } else {
+          field.polygon.hierarchy = hierarchy;
+        }
+      } else if (field) {
+        cesiumViewer.entities.remove(field);
+      }
+      const fieldRing = target.fieldCoords?.length > 2
+        ? target.fieldCoords.concat([target.fieldCoords[0]])
+        : null;
+      upsertLine(Cesium, "closeup-field-line", pathCartesian(Cesium, fieldRing, 4), "rgba(88, 210, 255, 0.9)", 2, false);
+
+      const coord = nowLL;
+      const agl = flightLift;
+      const position = Cesium.Cartesian3.fromDegrees(coord[1], coord[0], llHeight(coord, agl));
+      const orientation = Cesium.Transforms.headingPitchRollQuaternion(
+        position,
+        new Cesium.HeadingPitchRoll(Cesium.Math.toRadians(target.lastObservation.headingDeg || 0), 0, 0)
+      );
+      let drone = cesiumViewer.entities.getById("closeup-drone");
+      if (!drone) {
+        cesiumViewer.entities.add({
+          id: "closeup-drone",
+          position,
+          orientation,
+          model: {
+            uri: DRONE_URI,
+            scale: 12,
+            minimumPixelSize: 28,
+            maximumScale: 24,
+            color: Cesium.Color.WHITE
+          }
+        });
+      } else {
+        drone.position = position;
+        drone.orientation = orientation;
+      }
+      cesiumViewer.scene.requestRender();
+    }
+
+    function perspectivePpm() {
+      const Cesium = window.Cesium;
+      if (!cesiumViewer || !lookFocus) return currentView.ppm;
+      const dist = Cesium.Cartesian3.distance(cesiumViewer.camera.positionWC, lookFocus);
+      const fovy = cesiumViewer.camera.frustum.fovy || Cesium.Math.toRadians(55);
+      const mpp = (2 * dist * Math.tan(fovy / 2)) / Math.max(1, canvas.clientHeight);
+      return 1 / Math.max(0.05, mpp);
+    }
 
     canvas.addEventListener("wheel", e => {
       e.preventDefault();
@@ -325,14 +617,23 @@ window.CloseupGraphics = (function () {
       if (!dragActivated) {
         if (Math.hypot(e.clientX - downOrigin.x, e.clientY - downOrigin.y) < 5) return;
         dragActivated = true;
-        freeCenterXY = { cx: currentView.cx, cy: currentView.cy };
-        cameraMode = "free";
-        onModeChangedCallback?.(cameraMode);
+        if (!cesiumViewer) {
+          freeCenterXY = { cx: currentView.cx, cy: currentView.cy };
+          cameraMode = "free";
+          onModeChangedCallback?.(cameraMode);
+        }
       }
-      if (!freeCenterXY) return;
       const dx = e.clientX - dragLast.x;
       const dy = e.clientY - dragLast.y;
       dragLast = { x: e.clientX, y: e.clientY };
+      if (cesiumViewer) {
+        orbitUser = true;
+        orbitHeading += dx * 0.4;
+        orbitPitch = Math.max(-78, Math.min(-18, orbitPitch + dy * 0.28));
+        render(latestFrame);
+        return;
+      }
+      if (!freeCenterXY) return;
       freeCenterXY.cx -= dx / currentView.ppm;
       freeCenterXY.cy += dy / currentView.ppm;
       render(latestFrame);
@@ -409,6 +710,10 @@ window.CloseupGraphics = (function () {
 
     function render(frame) {
       latestFrame = frame;
+      ensureCloseupCesium();
+      const now = performance.now();
+      if (cesiumViewer && !pointerDown && now - last3dAt < 90) return;
+      last3dAt = now;
       const { ctx, w, h } = syncCanvasDpr(canvas);
 
       if (!frame || !frame.targets || frame.targets.length === 0) {
@@ -426,19 +731,41 @@ window.CloseupGraphics = (function () {
         lastTargetId = target.id;
         if (cameraMode === "free") cameraMode = "overview";
         zoomFactor = 1.0;
+        orbitUser = false;
       }
 
       currentView = computeCameraView(target, w, h);
       const view = currentView;
+      const show3d = !!cesiumViewer;
 
-      // 1. 绘制实景/离线卫星底板与米制网格
-      drawTerrainBaseplate(ctx, w, h, view, () => render(latestFrame));
+      if (show3d) {
+        aimCloseup(target, view);
+        updateCloseupScene(target);
+        const Cesium = window.Cesium;
+        const flightLift = (target.lastObservation.mode === "controlled_landed" || target.lastObservation.mode === "forced_landed") ? 1.2 : 28;
+        projectXY = pt => {
+          const ll = physics.xyToLL(pt);
+          const cartesian = Cesium.Cartesian3.fromDegrees(ll[1], ll[0], llHeight(ll, flightLift));
+          const win = Cesium.SceneTransforms.worldToWindowCoordinates(cesiumViewer.scene, cartesian);
+          if (!win) return { x: -9999, y: -9999 };
+          const sceneRect = cesiumViewer.scene.canvas.getBoundingClientRect();
+          const overlayRect = canvas.getBoundingClientRect();
+          return {
+            x: win.x + sceneRect.left - overlayRect.left,
+            y: win.y + sceneRect.top - overlayRect.top
+          };
+        };
+        ctx.clearRect(0, 0, w, h);
+      } else {
+        projectXY = null;
+        // 1. 绘制实景/离线卫星底板与米制网格
+        drawTerrainBaseplate(ctx, w, h, view, () => render(latestFrame));
+        // 2. 绘制地面露头铁路、30 m 核心区、100 m 近轨带
+        drawRailwayOnCanvas(ctx, w, h, view);
+      }
 
-      // 2. 绘制地面露头铁路、30 m 核心区、100 m 近轨带
-      drawRailwayOnCanvas(ctx, w, h, view);
-
-      // 3. 绘制作业地块边界与安全退避点 H
-      if (target.fieldCoords) {
+      // 3. 绘制作业地块边界与安全退避点 H。三维里地块贴在地形上，这里只留 H 标记。
+      if (!show3d && target.fieldCoords) {
         drawPolygonLL(ctx, target.fieldCoords, w, h, view, "rgba(88, 210, 255, 0.85)", "rgba(60, 200, 255, 0.11)", false);
       }
       if (target.guideTargetLL) {
@@ -485,22 +812,22 @@ window.CloseupGraphics = (function () {
         }
       }
 
-      // 5. 绘制四类关键航迹：变更前预测、劝离退避参考、实测历史航迹、最新 60s 滚动预测
-      if (target.previousPrediction?.pathLL?.length > 1) {
+      // 5. 航迹在三维里贴着地形走。平面回退时仍画在画布上。时刻标签两种模式都保留。
+      if (!show3d && target.previousPrediction?.pathLL?.length > 1) {
         drawPathLL(ctx, target.previousPrediction.pathLL, w, h, view, "rgba(186, 156, 235, 0.80)", 2.0, [3, 5]);
       }
 
-      if ((target.response?.comparison || target.risk?.rank >= 3) && target.prediction?.cooperative?.pathLL?.length > 1 && target.disposition?.stage !== "cleared") {
+      if (!show3d && (target.response?.comparison || target.risk?.rank >= 3) && target.prediction?.cooperative?.pathLL?.length > 1 && target.disposition?.stage !== "cleared") {
         drawPathLL(ctx, target.prediction.cooperative.pathLL, w, h, view, "rgba(54, 211, 158, 0.82)", 2.2, [5, 5]);
       }
 
-      if (target.observedTrail?.length > 1) {
+      if (!show3d && target.observedTrail?.length > 1) {
         drawPathLL(ctx, target.observedTrail, w, h, view, "#ffd54f", 2.8, []);
       }
 
       const forecastCol = target.risk?.rank >= 4 ? "#ff5a67" : target.risk?.rank === 3 ? "#ff9f43" : "#47dcff";
       if (target.prediction?.pathLL?.length > 1) {
-        drawPathLL(ctx, target.prediction.pathLL, w, h, view, forecastCol, 2.8, [7, 5]);
+        if (!show3d) drawPathLL(ctx, target.prediction.pathLL, w, h, view, forecastCol, 2.8, [7, 5]);
 
         // 绘制 +15s / +30s / +60s 预测时刻点位标签
         for (const tick of target.prediction.tickMarkers || []) {
@@ -564,7 +891,7 @@ window.CloseupGraphics = (function () {
       if (target.signalLost && target.uncertaintyRadiusMeters > 0) {
         ctx.save();
         ctx.beginPath();
-        ctx.arc(us.x, us.y, target.uncertaintyRadiusMeters * view.ppm, 0, Math.PI * 2);
+        ctx.arc(us.x, us.y, target.uncertaintyRadiusMeters * (show3d ? perspectivePpm() : view.ppm), 0, Math.PI * 2);
         ctx.fillStyle = "rgba(255, 159, 67, 0.14)";
         ctx.fill();
         ctx.setLineDash([4, 4]);
@@ -573,27 +900,29 @@ window.CloseupGraphics = (function () {
         ctx.restore();
       }
 
-      // 绘制机身旋转十字臂与中心方位圆点
-      const bodyRadiusPx = Math.max(5.5, Math.min(13, ((geo.mapWidths[target.symbol] || 2.5) * view.ppm) * 1.8));
-      ctx.save();
-      ctx.translate(us.x, us.y);
-      ctx.strokeStyle = "#ffffff";
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(-bodyRadiusPx, -bodyRadiusPx);
-      ctx.lineTo(bodyRadiusPx, bodyRadiusPx);
-      ctx.moveTo(bodyRadiusPx, -bodyRadiusPx);
-      ctx.lineTo(-bodyRadiusPx, bodyRadiusPx);
-      ctx.stroke();
+      // 平面近景用十字标机体。三维近景改用植保机模型，这里只留编号牌。
+      if (!show3d) {
+        const bodyRadiusPx = Math.max(5.5, Math.min(13, ((geo.mapWidths[target.symbol] || 2.5) * view.ppm) * 1.8));
+        ctx.save();
+        ctx.translate(us.x, us.y);
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(-bodyRadiusPx, -bodyRadiusPx);
+        ctx.lineTo(bodyRadiusPx, bodyRadiusPx);
+        ctx.moveTo(bodyRadiusPx, -bodyRadiusPx);
+        ctx.lineTo(-bodyRadiusPx, bodyRadiusPx);
+        ctx.stroke();
 
-      ctx.beginPath();
-      ctx.arc(0, 0, 5.2, 0, Math.PI * 2);
-      ctx.fillStyle = forecastCol;
-      ctx.fill();
-      ctx.strokeStyle = "#ffffff";
-      ctx.lineWidth = 1.6;
-      ctx.stroke();
-      ctx.restore();
+        ctx.beginPath();
+        ctx.arc(0, 0, 5.2, 0, Math.PI * 2);
+        ctx.fillStyle = forecastCol;
+        ctx.fill();
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        ctx.restore();
+      }
 
       // 独立偏移定位飞机编号小标牌
       ctx.save();
@@ -639,7 +968,8 @@ window.CloseupGraphics = (function () {
 
       // 8. 右上角风向风速矢量罗盘 & 左下角米制比例尺
       drawWindBadge(ctx, w - 12, 12, frame.wind);
-      drawScaleBar(ctx, 12, h - 12, view.ppm);
+      drawScaleBar(ctx, 12, h - 12, show3d ? perspectivePpm() : view.ppm);
+      projectXY = null;
     }
 
     return {
@@ -648,6 +978,7 @@ window.CloseupGraphics = (function () {
         cameraMode = mode;
         zoomFactor = 1.0;
         freeCenterXY = null;
+        orbitUser = false;
         render(latestFrame);
       },
       getCameraMode: () => cameraMode,
@@ -860,6 +1191,8 @@ window.CloseupGraphics = (function () {
   // 瓦片可能在切换地块后才加载完，回调只允许重画同一画布的最新试算。
   const latestSandbox = new WeakMap();
   function renderSandboxComparison(mapCanvas, trendCanvas, snapshot, simA, simB, wind, extra = null) {
+    // 确保沙盘二维画布绝不沿用实时监测近景 Cesium 相机的三维投影闭包
+    projectXY = null;
     // (A) 二维平面轨迹对照画布（支持叠加 20 次扰动推演范围轨迹簇）
     const m = syncCanvasDpr(mapCanvas);
     const pts = [physics.llToXY(snapshot.startCoord)];

@@ -1,4 +1,4 @@
-// 前端主控制器：连接连续实时世界内核（createRealtimeWorld）与「实时监测」「推演沙盘」「作业计划」三大工作区。
+// 前端主控制器：连接连续实时世界内核（createRealtimeWorld）与「实时监测」「推演沙盘」「作业计划」「三维场景」工作区。
 // 核心职责：
 // 1. 驱动 requestAnimationFrame 连续物理时钟（后台持续运行，切换至沙盘或计划页时实时监测不中断）；
 // 2. 同步刷新「实时监测」全局走廊地图、左下 250 m 局部预测窗、右侧在空队列、60s 距轨趋势曲线、四步核销条及事件流；
@@ -21,7 +21,20 @@
   // 暴露只读调试句柄便于浏览器自动化核验
   window.__RAILWAY_WORLD__ = world;
 
-  // 当前激活主工作区：monitor | sandbox | plans（Python 后端模式已完整打通三大工作区）
+  // 三维场景只读订阅当前帧（兼容 Python 后端模式与本地离线 JS 模式），第一次打开该页时才加载 Cesium
+  const scene3dView = window.createScene3dView({
+    containerId: "cesiumContainer",
+    statusId: "scene3dStatus",
+    readoutId: "scene3dReadout",
+    onSelectTarget(targetId) {
+      world.selectTarget(targetId);
+    },
+    getFrame() {
+      return world.getViewFrame();
+    }
+  });
+
+  // 当前激活主工作区：monitor | sandbox | plans | scene3d（Python 后端模式四大工作区已全面打通）
   let activePage = "monitor";
   let mapSpawnArmed = false;
   let coordPickArmed = false;
@@ -105,6 +118,7 @@
     document.getElementById("pageMonitor").hidden = pageKey !== "monitor";
     document.getElementById("pageSandbox").hidden = pageKey !== "sandbox";
     document.getElementById("pagePlans").hidden = pageKey !== "plans";
+    document.getElementById("pageScene3d").hidden = pageKey !== "scene3d";
 
     if (pageKey === "monitor") {
       requestAnimationFrame(() => {
@@ -123,6 +137,8 @@
       } else {
         renderPlansWorkspace(world.getViewFrame());
       }
+    } else if (pageKey === "scene3d") {
+      scene3dView.open(world.getViewFrame());
     }
   }
 
@@ -948,6 +964,7 @@
       renderMonitorWorkspace(frame);
       if (activePage === "sandbox") sandboxReader?.refreshTargets();
       if (activePage === "plans") plansReader?.render(frame);
+      if (activePage === "scene3d") scene3dView.render(frame);
     });
     return;
   }
@@ -1388,6 +1405,8 @@
       renderMonitorWorkspace(frame);
     } else if (activePage === "plans") {
       renderPlansWorkspace(frame);
+    } else if (activePage === "scene3d") {
+      scene3dView.render(frame);
     }
   });
 
@@ -1400,10 +1419,15 @@
   renderMonitorWorkspace(initialFrame);
 
   let lastRafTs = performance.now();
+  let lastScene3dTs = 0;
   function animationLoop(nowTs) {
     const realDeltaSec = Math.min(0.25, Math.max(0, (nowTs - lastRafTs) / 1000));
     lastRafTs = nowTs;
     world.advanceTime(realDeltaSec);
+    if (activePage === "scene3d" && nowTs - lastScene3dTs > 100) {
+      lastScene3dTs = nowTs;
+      scene3dView.render(world.getViewFrame());
+    }
     requestAnimationFrame(animationLoop);
   }
   requestAnimationFrame(animationLoop);
