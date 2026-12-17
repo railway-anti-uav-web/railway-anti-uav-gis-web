@@ -58,7 +58,7 @@ async function run() {
     });
     const url = "http://127.0.0.1:" + (process.env.MONITOR_PORT || "8000") + "/monitor";
     await page.goto(url,{waitUntil:"domcontentloaded"});
-    await page.waitForFunction(() => document.querySelector("#liveStatusPill").textContent === "后端运行");
+    await page.waitForFunction(() => document.querySelector("#liveStatusPill").textContent === "实时运行");
     // 记录原曲线函数真正收到的对象，保留原始 Canvas 绘制行为。
     await page.evaluate(() => {
       const render = window.CloseupGraphics.renderDistanceTrendChart;

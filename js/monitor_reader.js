@@ -31,7 +31,7 @@ window.createMonitorReader = function createMonitorReader() {
   function status(text, stale=false) {
     offline = stale;
     const pill = el("liveStatusPill");
-    pill.textContent = text || (view?.reviewMode ? "历史回看" : live?.paused ? "已暂停" : "后端运行");
+    pill.textContent = text || (view?.reviewMode ? "历史回看" : live?.paused ? "已暂停" : "实时运行");
     pill.classList.toggle("is-paused", stale || !!live?.paused);
     pill.classList.toggle("is-review", !!view?.reviewMode);
     pill.title = live ? "模拟演练 · 最后有效帧 " + live.clock : "等待 Python 首帧";
