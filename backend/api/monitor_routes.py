@@ -9,6 +9,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from backend.database import current_lake
 from backend.engine import Launch
 from backend.services import Monitor
 from backend.services.plan_service import build_plan_work_and_label
@@ -17,14 +18,15 @@ from .engine_routes import Scenario, prepare
 router = APIRouter(prefix="/monitor")
 
 
-def build_monitor(*, timer=monotonic, scripted=False) -> Monitor:
-    """从仓库内的演练初值建立独立世界，网页配置和离线底图不参与模型计算。"""
+def build_monitor(*, timer=monotonic, scripted=False, lake=None) -> Monitor:
+    """从仓库内的演练初值建立独立世界；传入 lake 时自动合并跨重启持久化的作业计划台账。"""
     path = Path(__file__).resolve().parents[1] / "services" / "monitor_scene.json"
     scene = json.loads(path.read_text(encoding="utf8"))
-    roster = json.loads((path.parent / "entry" / "plans.json").read_text(encoding="utf8"))
+    seed_roster = json.loads((path.parent / "entry" / "plans.json").read_text(encoding="utf8"))
 
     def create(key):
-        """用同一套线路和原版飞机初值建立不同的模拟场景。"""
+        """用同一套线路和原版飞机初值建立不同的模拟场景，支持从数据湖恢复已导入或改期的计划。"""
+        roster = lake.load_persisted_plans(seed_roster) if (lake is not None and not scripted) else seed_roster
         spec = dict(scene["scenario"])
         if key != "gust":
             speed, bearing = {"normal": (3.2, 175), "busy": (6.6, 204), "clean": (6.2, 202)}[key]
@@ -37,7 +39,13 @@ def build_monitor(*, timer=monotonic, scripted=False) -> Monitor:
         active = {scene["labels"][e["id"]]["fieldCode"] for e in spec["events"] if e["action"] == "join"}
         spec["plans"] = []
         for row in roster:
-            status = "作业中" if row["fieldCode"] in active else "已改期" if row["status"] == "已改期" else "待飞"
+            is_seed = row["planId"] in {r["planId"] for r in seed_roster}
+            if is_seed and row["fieldCode"] in active:
+                status = "作业中"
+            elif row.get("status") == "已改期":
+                status = "已改期"
+            else:
+                status = "待飞"
             spec["plans"].append({**{k: row[k] for k in ("planId", "fieldCode", "timeWindow", "windLimit")},
                                   "status": status})
         world, events = prepare(Scenario.model_validate(spec), event_limit=80)
@@ -47,8 +55,9 @@ def build_monitor(*, timer=monotonic, scripted=False) -> Monitor:
             world.fleet.drift_limits = {"B": 235, "C": 620}
         for plan, seed in zip(world.plans.rows, roster, strict=True):
             for meta_key in ("shortCode", "pilotName", "target", "fieldName", "phone",
-                             "uavModel", "symbol", "externalSource", "externalApproval"):
-                if meta_key in seed:
+                             "uavModel", "symbol", "externalSource", "externalApproval",
+                             "pendingWindow", "autoSuggested", "declinedReschedule", "note"):
+                if meta_key in seed and seed[meta_key] is not None:
                     plan[meta_key] = seed[meta_key]
         world.plans.refresh_wind(world.speed)
         # 在交互演练模式下，将待飞与已改期计划绑定到 PlanBook 到点自动升空队列（解决 P03）
@@ -71,7 +80,7 @@ def build_monitor(*, timer=monotonic, scripted=False) -> Monitor:
 
     world, events = create("gust")
     return Monitor(world, events, scene["labels"], timer=timer, factory=create,
-                   stations=scene.get("sensorStations", []))
+                   stations=scene.get("sensorStations", []), lake=lake)
 
 
 _monitor = None
@@ -79,11 +88,19 @@ _init_lock = Lock()
 
 
 def current_monitor() -> Monitor:
-    """首次读取才建场，多标签页同时打开也只初始化一次。"""
+    """首次读取才建场，默认接入进程级数据湖单例实现跨重启持久化。"""
     global _monitor
     with _init_lock:
         if _monitor is None:
-            _monitor = build_monitor()
+            _monitor = build_monitor(lake=current_lake())
+        return _monitor
+
+
+def reset_current_monitor() -> Monitor:
+    """用最新数据湖台账重新构建共享演练单例，供台账复位或跨重启集成测试调用。"""
+    global _monitor
+    with _init_lock:
+        _monitor = build_monitor(lake=current_lake())
         return _monitor
 
 

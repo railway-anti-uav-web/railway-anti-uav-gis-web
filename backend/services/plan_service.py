@@ -192,7 +192,13 @@ def request_reschedule(service, *, sessionId: str, revision: int, sourceSec: int
         receipt = service.world.apply("request", planId=plan_id, start=start, end=end)
         if not receipt.get("ok"):
             raise ValueError("所选时段无效，或该飞手/地块在该时段已被占用")
-        return {"ok": True, "outcome": receipt["outcome"], "frame": service._result(True)}
+        if getattr(service, "_lake", None) is not None:
+            service._lake.record_command(
+                "plan_coordination", "request",
+                {"planId": plan_id, "start": start, "end": end},
+                session_id=service._session, world_sec=service.world.clock.seconds,
+            )
+        return {"ok": True, "outcome": receipt["outcome"], "frame": service._result(True, trigger=f"plan:request:{plan_id}")}
 
 
 def resolve_reschedule(service, *, sessionId: str, revision: int, sourceSec: int,
@@ -213,7 +219,13 @@ def resolve_reschedule(service, *, sessionId: str, revision: int, sourceSec: int
         elif outcome == "rescheduled":
             updated_plan.pop("declinedReschedule", None)
         service.world.plans.refresh_wind(service.world.speed)
-        frame = service._result(True)
+        if getattr(service, "_lake", None) is not None:
+            service._lake.record_command(
+                "plan_coordination", "resolve",
+                {"planId": plan_id, "accepted": accepted, "outcome": outcome},
+                session_id=service._session, world_sec=service.world.clock.seconds,
+            )
+        frame = service._result(True, trigger=f"plan:resolve:{plan_id}:{outcome}")
         msg = {
             "rescheduled": f"飞手已确认错峰改期至 {updated_plan['timeWindow']}，原时段将不再升空。",
             "declined": "飞手婉拒改期，保留原时段并列为飞前重点关注。",
@@ -288,7 +300,24 @@ def import_uom_plan(service, *, sessionId: str, revision: int, sourceSec: int,
             service.world.record_event("planImport", planId=plan_id,
                                        detail=f"{short_code}（{label['fieldName']} · {new_row['timeWindow']} · {external_approval}）已纳入飞前协调台账")
 
-        frame = service._result(True)
+        if getattr(service, "_lake", None) is not None:
+            service._lake.record_command(
+                "uom_import", "planImport",
+                {
+                    "planId": plan_id,
+                    "shortCode": short_code,
+                    "fieldCode": field_code,
+                    "pilotName": new_row["pilotName"],
+                    "uavModel": uav_model,
+                    "timeWindow": new_row["timeWindow"],
+                    "windLimit": float(wind_limit),
+                    "externalSource": external_source,
+                    "externalApproval": external_approval,
+                    "launchNow": launch_now,
+                },
+                session_id=service._session, world_sec=service.world.clock.seconds,
+            )
+        frame = service._result(True, trigger=f"plan:import:{plan_id}")
         if launched_id:
             frame["spawnedId"] = launched_id
         return {"ok": True, "planId": plan_id, "launchedTargetId": launched_id, "frame": frame}
@@ -334,6 +363,12 @@ def launch_waiting_plan_now(service, *, sessionId: str, revision: int, sourceSec
         service._trails[callsign, flight_no] = deque([xy_to_ll(work.home)], maxlen=120)
         service.world.record_event("planLaunchNow", id=callsign, flightId=flight_no, planId=plan_id,
                                    detail=f"{row['shortCode']}（{row['pilotName']}）模拟提前升空进入走廊")
-        frame = service._result(True)
+        if getattr(service, "_lake", None) is not None:
+            service._lake.record_command(
+                "plan_coordination", "planLaunchNow",
+                {"planId": plan_id, "launchedTargetId": callsign},
+                session_id=service._session, world_sec=service.world.clock.seconds,
+            )
+        frame = service._result(True, trigger=f"plan:launch:{plan_id}")
         frame["spawnedId"] = callsign
         return {"ok": True, "planId": plan_id, "launchedTargetId": callsign, "frame": frame}

@@ -460,15 +460,37 @@ class LakeStore:
         """持久化一次完整的推演沙盘 20 次扰动试算、因素归因与多方案对比结果到 Bronze + Silver 层。"""
         run_id = f"sbrun_{datetime.now().astimezone().strftime('%Y%m%d_%H%M%S')}_{uuid4().hex[:6]}"
         ts = _now_iso()
-        card_risk = (result.get("cards") or {}).get("howHigh") or {}
-        card_why = (result.get("cards") or {}).get("why") or {}
-        card_how = (result.get("cards") or {}).get("whatChanges") or {}
-        ens = card_risk.get("ensemble") or {}
-        p100 = float(ens.get("p100", 0.0))
-        p30 = float(ens.get("p30", 0.0))
-        level_text = str((card_risk.get("v1") or {}).get("levelText") or card_risk.get("headline") or "")
-        top_factor = str(card_why.get("topFactorLabel") or "")
-        rec_method = str(card_how.get("recommendedLabel") or card_how.get("recommendedKey") or "")
+        cards = result.get("cards") or {}
+        card_risk = cards.get("riskCard") or cards.get("howHigh") or {}
+        card_why = cards.get("whyCard") or cards.get("why") or {}
+        card_how = cards.get("actionCard") or cards.get("whatChanges") or {}
+        samples_n = max(1, int(samples))
+        if "count100" in card_risk:
+            p100 = round(float(card_risk.get("count100", 0)) / samples_n, 4)
+            p30 = round(float(card_risk.get("count30", 0)) / samples_n, 4)
+        else:
+            ens = card_risk.get("ensemble") or {}
+            p100 = float(ens.get("p100", 0.0))
+            p30 = float(ens.get("p30", 0.0))
+        level_text = str(
+            card_risk.get("levelText")
+            or (card_risk.get("v1") or {}).get("levelText")
+            or card_risk.get("headline")
+            or ""
+        )
+        why_factors = card_why.get("factors") or []
+        top_factor = str(
+            card_why.get("topFactorLabel")
+            or (why_factors[0].get("label") if why_factors else "")
+            or ""
+        )
+        rec_key = str(card_how.get("recommendedKey") or "")
+        rec_row = next((m for m in (card_how.get("methods") or []) if m.get("key") == rec_key), None)
+        rec_method = str(
+            card_how.get("recommendedLabel")
+            or (rec_row.get("label") if rec_row else "")
+            or rec_key
+        )
         sel_method = str(selected_method or result.get("selectedMethod") or "")
 
         self.record_bronze(

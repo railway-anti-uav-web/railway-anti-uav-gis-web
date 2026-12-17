@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend.database import current_lake
 from backend.services import SandboxService
 from .monitor_routes import current_monitor
 
@@ -18,11 +19,19 @@ _sb_lock = Lock()
 
 
 def current_sandbox() -> SandboxService:
-    """获取进程内共享的推演沙盘服务单例。"""
+    """获取进程内共享的推演沙盘服务单例（绑定本地数据湖实现快照与 20 次试算归档）。"""
     global _sandbox
     with _sb_lock:
         if _sandbox is None:
-            _sandbox = SandboxService()
+            _sandbox = SandboxService(lake=current_lake())
+        return _sandbox
+
+
+def reset_current_sandbox() -> SandboxService:
+    """重置推演沙盘服务单例缓存，供模拟进程重启测试验证快照跨重启复算。"""
+    global _sandbox
+    with _sb_lock:
+        _sandbox = SandboxService(lake=current_lake())
         return _sandbox
 
 

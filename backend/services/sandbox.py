@@ -9,13 +9,16 @@
 from collections import OrderedDict
 from copy import deepcopy
 from dataclasses import dataclass, replace
+from functools import lru_cache
 import json
 from pathlib import Path
 from statistics import median
 from threading import Lock
 import time
+from uuid import uuid4
 
 from model_library.common import Job, State, Vec2, Work
+from model_library.railway import Schedule, Track
 from model_library.countermeasure import ActiveCountermeasure, DEVICE_KEYS, METHODS, applicability, companion_delay
 from model_library.countermeasure.catalog import ESTIMATE_LABEL
 from model_library.countermeasure.effects import EffectStep
@@ -153,36 +156,173 @@ def _deterministic_method_curves(work: Work, state: State, wind_speed: float, wi
     return curves
 
 
+@lru_cache(maxsize=1)
+def _default_corridor_track() -> Track:
+    """加载仓库演练走廊的三段标准铁路折线对象，用于跨进程重启还原沙盘快照的列车时刻表。"""
+    scene_path = ROOT / "backend" / "services" / "monitor_scene.json"
+    t = json.loads(scene_path.read_text(encoding="utf8"))["scenario"]["track"]
+    return Track(t["westExposedLine"], t["tunnelExemptLine"], t["exposedRailwayLine"])
+
+
+def _pack_snapshot(snap: SandboxSnapshot) -> dict:
+    """将沙盘快照完整原始浮点精度序列化为纯字典，零取整存入数据湖 Silver 层。"""
+    w = snap.work
+    st = snap.state
+    jb = st.job
+    return {
+        "token": snap.token,
+        "kind": snap.kind,
+        "session_id": snap.session_id,
+        "source_sec": snap.source_sec,
+        "source_clock": snap.source_clock,
+        "target_id": snap.target_id,
+        "flight_id": snap.flight_id,
+        "title": snap.title,
+        "model_name": snap.model_name,
+        "field_code": snap.field_code,
+        "field_name": snap.field_name,
+        "field_coords": snap.field_coords,
+        "registered": snap.registered,
+        "contactable": snap.contactable,
+        "work": {
+            "symbol": w.symbol,
+            "points": [[p.x, p.y] for p in w.points],
+            "battery": w.battery,
+            "payload": w.payload,
+            "base_speed": w.base_speed,
+            "rated_payload": w.rated_payload,
+            "speed": w.speed,
+            "home": [w.home.x, w.home.y] if w.home is not None else None,
+        },
+        "state": {
+            "position": [st.position.x, st.position.y],
+            "index": st.index,
+            "job": {
+                "phase": jb.phase,
+                "battery": jb.battery,
+                "payload": jb.payload,
+                "wait": jb.wait,
+                "restarted": jb.restarted,
+            },
+        },
+        "wind_speed": snap.wind_speed,
+        "wind_bearing": snap.wind_bearing,
+        "pilot_delay_sec": snap.pilot_delay_sec,
+        "exit_desired_speed": snap.exit_desired_speed,
+        "guide_target_ll": snap.guide_target_ll,
+        "rail": {
+            "runs": deepcopy(snap.rail.runs),
+            "next_seq": int(snap.rail.next_seq),
+        },
+        "stations": deepcopy(snap.stations),
+        "station": deepcopy(snap.station),
+        "section_name": snap.section_name,
+        "current_dist": snap.current_dist,
+        "center_track_dist": snap.center_track_dist,
+        "route_track_dist": snap.route_track_dist,
+    }
+
+
+def _unpack_snapshot(raw: dict) -> SandboxSnapshot:
+    """从数据湖持久化的字典无损还原 SandboxSnapshot（保留未取整电量、载荷、坐标与列车表）。"""
+    rw = raw["work"]
+    rs = raw["state"]
+    rj = rs["job"]
+    work = Work(
+        rw["symbol"],
+        tuple(Vec2(float(p[0]), float(p[1])) for p in rw["points"]),
+        float(rw["battery"]),
+        float(rw["payload"]),
+        float(rw["base_speed"]),
+        float(rw["rated_payload"]),
+        float(rw["speed"]),
+        home=Vec2(float(rw["home"][0]), float(rw["home"][1])) if rw.get("home") is not None else None,
+    )
+    job = Job(
+        rj["phase"],
+        float(rj["battery"]),
+        float(rj["payload"]),
+        wait=float(rj.get("wait", 0.0)),
+        restarted=bool(rj.get("restarted", False)),
+    )
+    state = State(Vec2(float(rs["position"][0]), float(rs["position"][1])), int(rs["index"]), job)
+    track = _default_corridor_track()
+    rail = Schedule(track.length, track)
+    rail.runs = deepcopy(raw["rail"]["runs"])
+    rail.next_seq = int(raw["rail"]["next_seq"])
+    return SandboxSnapshot(
+        token=raw["token"],
+        kind=raw["kind"],
+        session_id=raw["session_id"],
+        source_sec=int(raw["source_sec"]),
+        source_clock=raw["source_clock"],
+        target_id=raw.get("target_id"),
+        flight_id=raw.get("flight_id"),
+        title=raw["title"],
+        model_name=raw["model_name"],
+        field_code=raw["field_code"],
+        field_name=raw["field_name"],
+        field_coords=raw.get("field_coords", []),
+        registered=bool(raw["registered"]),
+        contactable=bool(raw["contactable"]),
+        work=work,
+        state=state,
+        wind_speed=float(raw["wind_speed"]),
+        wind_bearing=float(raw["wind_bearing"]),
+        pilot_delay_sec=float(raw["pilot_delay_sec"]),
+        exit_desired_speed=float(raw["exit_desired_speed"]),
+        guide_target_ll=raw["guide_target_ll"],
+        rail=rail,
+        stations=raw.get("stations", []),
+        station=raw.get("station"),
+        section_name=raw["section_name"],
+        current_dist=float(raw["current_dist"]),
+        center_track_dist=raw.get("center_track_dist"),
+        route_track_dist=raw.get("route_track_dist"),
+    )
+
+
 class SandboxService:
     """管理沙盘快照缓存、多模块推演计算、田块画像缓存以及与实时监测页面的双向联动。"""
 
-    def __init__(self, max_snapshots: int = 48):
-        """初始化快照字典、田块画像内存缓存与自增令牌锁。"""
+    def __init__(self, max_snapshots: int = 48, *, lake=None):
+        """初始化快照字典、田块画像内存缓存、可选的数据湖持久化实例与自增令牌锁。"""
         self._lock = Lock()
         self._seq = 0
         self._trial_seq = 0
         self._max = max_snapshots
+        self._lake = lake
         self._snapshots: OrderedDict[str, SandboxSnapshot] = OrderedDict()
         self._field_cache: dict[str, dict] = {}
         self._local_ranked: dict[str, dict] | None = None
 
     def _next_token(self, prefix: str = "sb") -> str:
-        """生成单调递增的快照或试算令牌。"""
+        """生成跨启动不冲突的快照令牌。"""
         with self._lock:
             self._seq += 1
+            if self._lake is not None:
+                return f"{prefix}-{self._seq}-{uuid4().hex[:6]}"
             return f"{prefix}-{self._seq}"
 
     def _save(self, snap: SandboxSnapshot) -> None:
-        """按最近使用顺序缓存快照，超出上限时淘汰最旧条目。"""
+        """按最近使用顺序缓存快照，并同步写入数据湖 Silver 层保证重启后令牌可继续复算。"""
         with self._lock:
             self._snapshots[snap.token] = snap
             if len(self._snapshots) > self._max:
                 self._snapshots.popitem(last=False)
+        if self._lake is not None:
+            self._lake.save_sandbox_snapshot(_pack_snapshot(snap))
 
     def _get(self, token: str) -> SandboxSnapshot:
-        """按令牌取出沙盘快照，不存在时抛出明确提示。"""
+        """优先从内存读取沙盘快照，未命中（如进程重启后）自动从数据湖无损还原。"""
         with self._lock:
             snap = self._snapshots.get(token)
+        if snap is None and self._lake is not None:
+            persisted = self._lake.load_sandbox_snapshot(token)
+            if persisted is not None:
+                snap = _unpack_snapshot(persisted)
+                with self._lock:
+                    self._snapshots[snap.token] = snap
         if snap is None:
             raise ValueError("沙盘快照已过期，请重新从实时监测复制或选择候选田块")
         return snap
@@ -702,6 +842,18 @@ class SandboxService:
                 },
             },
         }
+        if self._lake is not None:
+            run_id = self._lake.save_sandbox_run(
+                snapshot_token=snapshot_token,
+                kind=snap.kind,
+                target_label=snap.title,
+                field_code=snap.field_code,
+                samples=samples,
+                overrides=ov,
+                selected_method=chosen_key,
+                result=final_result,
+            )
+            final_result["lakeRunId"] = run_id
         yield {"type": "done", "progressPct": 100, "result": final_result}
 
     def analyze(self, snapshot_token: str, *, overrides: dict | None = None,
@@ -865,6 +1017,20 @@ class SandboxService:
             "routeA": sim_a["pathLL"],
             "routeB": sim_b["pathLL"],
         }
+
+        if self._lake is not None:
+            self._lake.record_command(
+                "sandbox_handoff", "handoff",
+                {
+                    "snapshotToken": snapshot_token,
+                    "mode": mode,
+                    "selectedMethod": method_key,
+                    "syncWind": sync_wind,
+                    "confirmed": confirmed,
+                },
+                session_id=snap.session_id,
+                world_sec=snap.source_sec,
+            )
 
         if mode == "overlay":
             monitor.attach_sandbox_note(note)

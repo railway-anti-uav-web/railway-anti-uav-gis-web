@@ -73,12 +73,13 @@ class Monitor:
     """持有一个独立世界。浏览器切换目标不改变服务端状态，同秒重复请求复用一份快照。"""
 
     def __init__(self, world: World, events: list[dict], labels: dict, *, timer=monotonic, factory=None,
-                 stations: list[dict] | None = None):
-        """接收已构建的几何场景、按秒输入、展示标签与反制站点列表。timer 可替换为测试时钟。"""
+                 stations: list[dict] | None = None, lake=None):
+        """接收已构建的几何场景、按秒输入、展示标签、反制站点与可选的数据湖持久化实例。"""
         self.world = world
         self._labels = labels
         self._initial_labels = labels.copy()
         self._stations = list(stations or [])
+        self._lake = lake
         self._timer = timer
         self._last = None
         self._lock = Lock()
@@ -110,6 +111,12 @@ class Monitor:
         self._observe()
         self._stamp_events()
         self._remember()
+        if self._lake is not None:
+            self._lake.register_session(
+                self._session, self._scene,
+                wind_speed=self.world.speed, wind_bearing=self.world.bearing,
+            )
+            self._lake.ingest_frame(self._frame(), trigger="session_init", force_checkpoint=True)
 
     def _stamp_events(self) -> None:
         """为新产生的事件绑定当前操作修订号，支持暂停同秒连点多步时按事件逐帧回看。"""
@@ -347,8 +354,8 @@ class Monitor:
                 "lockedForAction": bool(lock_action or selected is not None),
             }
 
-    def _result(self, changed=False):
-        """命令与查询共用相同快照，同一秒的多次输入各自递增版本号并独立归档。"""
+    def _result(self, changed=False, *, trigger: str = "tick"):
+        """命令与查询共用相同快照，同一秒的多次输入各自递增版本号并独立归档及写入数据湖。"""
         if changed:
             self._revision += 1
             self._cache = None
@@ -361,6 +368,8 @@ class Monitor:
             self._cache["events"] = all_evts[:20]
             self._cache["archiveEvents"] = all_evts
             self._remember()
+            if self._lake is not None:
+                self._lake.ingest_frame(self._cache, trigger=trigger, force_checkpoint=bool(changed))
         return deepcopy(self._cache)
 
     def _rail(self, name, number):
@@ -396,14 +405,25 @@ class Monitor:
                 if flight.countermeasure and flight.countermeasure.landed_at is not None:
                     raise ValueError("目标已受控降落停桨，无需重复下发驱离")
                 execute_device(self, id, flight, method, self._stations)
-                return self._result(True)
+                if self._lake is not None:
+                    self._lake.record_command(
+                        "monitor_response", action,
+                        {"id": id, "flightId": flightId, "method": method},
+                        session_id=self._session, world_sec=now,
+                    )
+                return self._result(True, trigger=f"respond:{action}:{method}")
             if action == "manual":
                 if key in self._lost or flight.recovery:
                     raise ValueError("当前架次无法切换手动接管")
                 self._due.pop(key, None)
                 self._manual_locks.add(key)
                 self.world.record_event("manual", id=id, flightId=flightId, detail="已取消该架次自动倒计时与自动升级")
-                return self._result(True)
+                if self._lake is not None:
+                    self._lake.record_command(
+                        "monitor_response", action, {"id": id, "flightId": flightId},
+                        session_id=self._session, world_sec=now,
+                    )
+                return self._result(True, trigger="respond:manual")
             if key in self._lost or flight.recovery:
                 allowed = [a for a in allowed if a == "report"]
             if key not in self._reports or self._reports[key][1] == "仅记录，列车不变":
@@ -447,7 +467,13 @@ class Monitor:
                     new = self.world.fleet.active[id]
                     self._trails.pop(key, None)
                     self._trails[id, new.flight_id] = deque([xy_to_ll(new.state.position)], maxlen=120)
-            return self._result(True)
+            if self._lake is not None:
+                self._lake.record_command(
+                    "monitor_response", action,
+                    {"id": id, "flightId": flightId, "route": route},
+                    session_id=self._session, world_sec=now,
+                )
+            return self._result(True, trigger=f"respond:{action}")
 
     def control(self, *, sessionId, revision, sourceSec, action, **params):
         """处理演练控制台的显式输入。切场景更换会话，调风取消旧场景未来的固定风事件。"""
@@ -457,7 +483,7 @@ class Monitor:
             if action == "scene":
                 world, events = self._factory(params["scene"])
                 fresh = Monitor(world, events, self._initial_labels.copy(), timer=self._timer,
-                                factory=self._factory, stations=self._stations)
+                                factory=self._factory, stations=self._stations, lake=self._lake)
                 # 切换场景保留用户设置，但不把任何旧架次的回执、预计动作和核验结论带过去。
                 fresh._auto_pilot, fresh._pilot_delay = self._auto_pilot, self._pilot_delay
                 fresh._auto_escalate = self._auto_escalate
@@ -501,27 +527,42 @@ class Monitor:
                 self._trails[name, flight.flight_id] = deque([xy_to_ll(flight.state.position)], maxlen=120)
             else:
                 raise ValueError("未知演练操作")
-            result = self._result(True)
+            if self._lake is not None:
+                self._lake.record_command(
+                    "monitor_control", action, params,
+                    session_id=self._session, world_sec=self.world.clock.seconds,
+                )
+            result = self._result(True, trigger=f"control:{action}")
             # 仅在发起投放的那个窗口选中新架次，不改变其他观察窗口。
             if action == "spawn":
                 result["spawnedId"] = name
             return result
 
     def review(self, session: str, second: int, revision: int | None = None):
-        """读取历史副本。传入 revision 时精准回看暂停同秒内的某一步操作快照；否则按整秒回看。"""
+        """读取历史副本。内存未命中或跨进程重启后自动回退到数据湖 Silver 层检索历史帧。"""
         with self._lock:
-            if session != self._session:
-                raise ValueError("该时刻不在本轮保留范围")
-            if revision is not None and revision in self._step_archive:
-                state = self._step_archive[revision]
-            elif second in self._archive:
-                state = self._archive[second]
-            else:
-                raise ValueError("该时刻不在本轮保留范围")
-            result = state._frame(review=True)
-            result.update(liveClock=self.world.clock.label, reviewRevision=state._revision,
-                          historyRange={"minSec": min(self._archive), "maxSec": max(self._archive)})
-            return result
+            state = None
+            if session == self._session:
+                if revision is not None and revision in self._step_archive:
+                    state = self._step_archive[revision]
+                elif second in self._archive:
+                    state = self._archive[second]
+            if state is not None:
+                result = state._frame(review=True)
+                result.update(liveClock=self.world.clock.label, reviewRevision=state._revision,
+                              historyRange={"minSec": min(self._archive), "maxSec": max(self._archive)})
+                return result
+            if self._lake is not None:
+                persisted = self._lake.load_frame(session, second=second, revision=revision)
+                if persisted is not None:
+                    persisted.update(
+                        reviewMode=True,
+                        persistedFromLake=True,
+                        liveClock=self.world.clock.label,
+                        reviewRevision=persisted.get("revision", revision or 0),
+                    )
+                    return persisted
+            raise ValueError("该时刻不在本轮保留范围")
 
     def snapshot(self) -> dict:
         """所有窗口共享经过时间，切换目标仅在各自浏览器内发生。"""
