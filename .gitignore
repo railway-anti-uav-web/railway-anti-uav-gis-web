@@ -25,5 +25,11 @@ Thumbs.db
 /replays/
 *.replay.json
 
+# 本地三层数据湖与 SQLite 持久化台账（运行期落盘文件不入库）
+/data_lake/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+
 # 本地运行日志
 *.log
