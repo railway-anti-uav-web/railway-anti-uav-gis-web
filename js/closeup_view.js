@@ -317,7 +317,9 @@ window.CloseupGraphics = (function () {
     let last3dAt = 0;
     let orbitHeading = 40;
     let orbitPitch = -42;
+    let orbitRange = null;
     let orbitUser = false;
+    let zoomUser = false;
     const DRONE_URI = "./assets/models/drone_for_agriculturelow_poly.glb";
 
     function groundAt(lng, lat) {
@@ -495,20 +497,24 @@ window.CloseupGraphics = (function () {
 
     function aimCloseup(target, view) {
       const Cesium = window.Cesium;
-      const ll = physics.xyToLL({ x: view.cx, y: view.cy });
-      const focus = Cesium.Cartesian3.fromDegrees(ll[1], ll[0], llHeight(ll, 2));
+      const follow = cameraMode === "follow";
+      const ll = target.lastObservation.coord;
+      const mode = target.lastObservation?.mode;
+      const flightLift = (mode === "controlled_landed" || mode === "forced_landed") ? 1.2 : 28;
+      const focus = Cesium.Cartesian3.fromDegrees(ll[1], ll[0], llHeight(ll, follow ? flightLift : 8));
       lookFocus = focus;
       if (!orbitUser) {
-        if (cameraMode === "follow") {
-          orbitHeading = target.lastObservation?.headingDeg || 40;
-          orbitPitch = -40;
+        if (follow) {
+          // 镜头在机尾后上方，看向机头方向，焦点就是飞机本身。
+          orbitHeading = (target.lastObservation?.headingDeg || 0) + 180;
+          orbitPitch = -28;
         } else {
           orbitHeading = 40;
-          orbitPitch = -42;
+          orbitPitch = -52;
         }
       }
-      const spanM = canvas.clientHeight / Math.max(0.35, view.ppm);
-      const range = Math.max(cameraMode === "follow" ? 240 : 320, spanM * (cameraMode === "follow" ? 1.05 : 1.2));
+      if (!zoomUser) orbitRange = follow ? 58 : 145;
+      const range = Math.max(40, Math.min(14000, orbitRange || 145));
       cesiumViewer.camera.lookAt(focus, new Cesium.HeadingPitchRange(
         Cesium.Math.toRadians(orbitHeading),
         Cesium.Math.toRadians(orbitPitch),
@@ -605,12 +611,23 @@ window.CloseupGraphics = (function () {
       return 1 / Math.max(0.05, mpp);
     }
 
-    canvas.addEventListener("wheel", e => {
+    const zoomStage = canvas.parentElement || canvas;
+    zoomStage.addEventListener("wheel", e => {
       e.preventDefault();
+      e.stopPropagation();
+      if (cesiumViewer) {
+        zoomUser = true;
+        const spanM = canvas.clientHeight / Math.max(0.2, currentView.ppm || 1);
+        const current = orbitRange || Math.max(80, spanM);
+        const factor = e.deltaY < 0 ? 0.8 : 1.25;
+        orbitRange = Math.max(40, Math.min(14000, current * factor));
+        render(latestFrame, true);
+        return;
+      }
       const delta = e.deltaY < 0 ? 1.15 : 0.87;
       zoomFactor = Math.max(0.45, Math.min(3.8, zoomFactor * delta));
-      render(latestFrame);
-    }, { passive: false });
+      render(latestFrame, true);
+    }, { passive: false, capture: true });
 
     canvas.addEventListener("mousedown", e => {
       if (e.button !== 0) return;
@@ -716,11 +733,11 @@ window.CloseupGraphics = (function () {
       };
     }
 
-    function render(frame) {
+    function render(frame, force) {
       latestFrame = frame;
       ensureCloseupCesium();
       const now = performance.now();
-      if (cesiumViewer && !pointerDown && now - last3dAt < 90) return;
+      if (!force && cesiumViewer && !pointerDown && now - last3dAt < 90) return;
       last3dAt = now;
       const { ctx, w, h } = syncCanvasDpr(canvas);
 
@@ -740,6 +757,8 @@ window.CloseupGraphics = (function () {
         if (cameraMode === "free") cameraMode = "overview";
         zoomFactor = 1.0;
         orbitUser = false;
+        zoomUser = false;
+        orbitRange = null;
       }
 
       currentView = computeCameraView(target, w, h);
@@ -989,6 +1008,8 @@ window.CloseupGraphics = (function () {
         zoomFactor = 1.0;
         freeCenterXY = null;
         orbitUser = false;
+        zoomUser = false;
+        orbitRange = null;
         render(latestFrame);
       },
       getCameraMode: () => cameraMode,
