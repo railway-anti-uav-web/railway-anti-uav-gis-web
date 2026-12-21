@@ -30,7 +30,8 @@ class Api(unittest.IsolatedAsyncioTestCase):
         schema = (await self.client.get("/openapi.json")).json()
         self.assertEqual(schema["info"]["title"], "铁路低空安全监测与预测系统")
         paths = schema["paths"]
-        self.assertEqual(set(paths), {"/health", "/api/v1/monitor/snapshot", "/api/v1/monitor/response",
+        self.assertEqual(set(paths), {"/health", "/api/v1/detector/status", "/api/v1/detector/latest",
+                                      "/api/v1/detector/reports", "/api/v1/monitor/snapshot", "/api/v1/monitor/response",
                                       "/api/v1/monitor/control", "/api/v1/monitor/history",
                                       "/api/v1/monitor/plans/request", "/api/v1/monitor/plans/resolve",
                                       "/api/v1/monitor/plans/import", "/api/v1/monitor/plans/launch",

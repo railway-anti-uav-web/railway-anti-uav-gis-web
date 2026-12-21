@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter
 
+from .detector_routes import router as detector_router
 from .engine_routes import router as engine_router
 from .lake_routes import router as lake_router
 from .monitor_routes import router as monitor_router
@@ -12,6 +13,7 @@ from .spatial_routes import router as spatial_router
 from .work_routes import router as work_router
 
 router = APIRouter()
+router.include_router(detector_router)
 router.include_router(phase3_router)
 router.include_router(work_router)
 router.include_router(engine_router)
