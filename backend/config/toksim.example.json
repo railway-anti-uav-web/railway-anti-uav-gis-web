@@ -1,7 +1,8 @@
 {
   "_说明": "Demo 后端连接本地 TokSim 平台的配置示例。复制为同目录下的 toksim.local.json 后填写真实账号密码（*.local.json 已被 .gitignore 排除，不会提交到仓库）。",
-  "scenario_service_base_url": "http://127.0.0.1:9288",
-  "task_platform_base_url": "http://127.0.0.1:8890",
+  "scenario_service_base_url": "http://127.0.0.1:3231/model-api",
+  "task_platform_base_url": "http://127.0.0.1:3231/train-api",
+  "frontend_base_url": "http://127.0.0.1:3231",
   "username": "YOUR_TOKSIM_USERNAME",
   "password": "YOUR_TOKSIM_PASSWORD",
   "project_id": "YOUR_TOKSIM_PROJECT_ID",
@@ -9,5 +10,6 @@
   "template_task_id": "YOUR_TEMPLATE_TASK_ID",
   "template_task_name": "Demo联调_模板任务（勿启动）",
   "output_root": "D:\\铁路反无\\toksim_runs",
-  "request_timeout_sec": 15
+  "inference_execute_dir": "",
+  "request_timeout_sec": 30
 }

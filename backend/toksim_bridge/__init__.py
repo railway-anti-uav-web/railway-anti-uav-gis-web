@@ -1,5 +1,6 @@
 """TokSim 联调桥接包导出入口：只声明公开符号，不在此处编写业务逻辑。"""
 
+from .client import TokSimClient, TokSimClientError
 from .config_loader import TokSimConfig, load_toksim_config
 from .manifest import build_manifest, write_manifest
 from .output_paths import SnapshotRunLayout, build_snapshot_folder_name, create_snapshot_layout
@@ -24,6 +25,8 @@ __all__ = [
     "SnapshotIdentity",
     "SnapshotRunLayout",
     "StationSnapshot",
+    "TokSimClient",
+    "TokSimClientError",
     "TokSimConfig",
     "TrainSnapshot",
     "build_manifest",
