@@ -181,14 +181,17 @@ class TestTokSimScnWriter(unittest.TestCase):
             self.assertIn('encoding="GB2312"', text[:60])
             root = ET.fromstring(text.replace('encoding="GB2312"', 'encoding="utf-8"', 1))
 
-            # 2. 任何 Parameter 绝不能存在空名称或空字符串值
+            # 2. 任何 Parameter 绝不能存在空名称、空字符串值或双引号（防 Java 9288 模板破坏 XML）
             all_params = list(root.iter("Parameter"))
             self.assertGreater(len(all_params), 50)
             for p in all_params:
                 self.assertTrue((p.get("Name") or "").strip(), "发现空参数名")
-                self.assertNotEqual((p.get("Value") or "").strip(), "", f"参数 {p.get('Name')} 存在空字符串")
+                val = p.get("Value") or ""
+                self.assertNotEqual(val.strip(), "", f"参数 {p.get('Name')} 存在空字符串")
+                self.assertNotIn('"', val, f"参数 {p.get('Name')} 含双引号，会被 Java Velocity 模板破坏 XML")
 
             parsed = parse_scn_file(scn_path)
+            self.assertEqual(parsed["env"]["NextDepartures"], "D3056@103@08:16:43@235")
             # 3. Profile 布尔值必须是 true/false，防止 Java Boolean.valueOf("1") 判为 false
             self.assertEqual(parsed["profile"]["UseRandomSeed"], "true")
             self.assertEqual(parsed["profile"]["SimNetworkComm"], "false")

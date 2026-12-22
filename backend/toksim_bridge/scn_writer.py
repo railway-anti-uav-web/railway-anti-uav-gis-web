@@ -63,9 +63,23 @@ def _fmt_opt_num(value: float | int | None, digits: int = 4) -> str:
 
 
 def _fmt_str(value: str | None) -> str:
-    """格式化文本参数：禁止输出空字符串（会被 Java 9288 跳过），空串统一写 'none'。"""
-    text = (value or "").strip()
+    """格式化文本参数：禁止空串与双引号（Java 9288 Velocity 模板不转义双引号，会破坏再导出 XML）。"""
+    text = (value or "").strip().replace('"', "'")
     return text if text else "none"
+
+
+def _fmt_departures(departures: tuple[dict, ...]) -> str:
+    """将待发列车班次编码为无双引号的紧凑串 `车次@进段秒@时刻@限速;...`，确保 Java 9288 再导出 XML 合法。"""
+    if not departures:
+        return "none"
+    parts: list[str] = []
+    for row in departures:
+        code = str(row.get("code") or "TR").replace("@", "").replace(";", "").replace('"', "")
+        entry_sec = _fmt_opt_num(row.get("entrySec"), 1)
+        clock = str(row.get("clock") or "none").replace("@", "").replace(";", "").replace('"', "")
+        speed_kmh = _fmt_opt_num(row.get("speedKmh"), 1)
+        parts.append(f"{code}@{entry_sec}@{clock}@{speed_kmh}")
+    return ";".join(parts) if parts else "none"
 
 
 def _fmt_wp11(lat: float, lon: float, alt: float = 0.0) -> str:
@@ -79,9 +93,11 @@ def _xml_attr(value: str) -> str:
 
 
 def _param_line(name: str, value: str) -> str:
-    """构造单行 XML <Parameter> 节点，并强制校验名称与值均非空。"""
+    """构造单行 XML <Parameter> 节点，强制校验名称/值非空且不含双引号（防 Java 模板破坏 XML）。"""
     if not name or not value:
         raise ValueError(f"SCN 参数禁止空名称或空值: name={name!r}, value={value!r}")
+    if '"' in name or '"' in value:
+        raise ValueError(f"SCN 参数禁止包含双引号（Java 9288 导出不转义）: name={name!r}, value={value!r}")
     return f'        <Parameter Name="{_xml_attr(name)}" Value="{_xml_attr(value)}"/>'
 
 
@@ -150,12 +166,8 @@ def _build_env_block(snapshot: SceneSnapshot, override: SchemeOverride) -> str:
     proj = snapshot.projection
     ident = snapshot.identity
 
-    # 将后续待发列车班次压缩成紧凑 JSON 字符串（无空串），便于引擎恢复完整班次队列
-    departures_json = (
-        json.dumps(list(snapshot.next_departures), ensure_ascii=False, separators=(",", ":"))
-        if snapshot.next_departures
-        else "none"
-    )
+    # 将后续待发列车班次压缩成无双引号紧凑串，避免 Java 9288 Velocity 模板再导出时破坏 XML 语法
+    departures_text = _fmt_departures(snapshot.next_departures)
     return _item_block(
         "JSEnvironment",
         [
@@ -185,7 +197,7 @@ def _build_env_block(snapshot: SceneSnapshot, override: SchemeOverride) -> str:
             ("ProjLon0", _fmt_opt_num(proj.lon0, 7)),
             ("ProjMetersPerDegLat", _fmt_opt_num(proj.meters_per_deg_lat, 3)),
             ("ProjMetersPerDegLonAtEquator", _fmt_opt_num(proj.meters_per_deg_lon_at_equator, 3)),
-            ("NextDepartures", departures_json),
+            ("NextDepartures", departures_text),
         ],
         name="default",
     )
