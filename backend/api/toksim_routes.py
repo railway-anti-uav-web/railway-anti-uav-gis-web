@@ -1,6 +1,8 @@
-"""TokSim 联调路由：提供全场快照导出为标准 .scn 文件与对照清单、以及快照历史查询接口。"""
+"""TokSim 联调路由：提供全场快照手工导出、自动提交多方案推演作业、状态/结果回传与取消清理接口。"""
 
 from __future__ import annotations
+
+from threading import Lock
 
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -8,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from backend.database import current_lake
 from backend.toksim_bridge import (
     SchemeOverride,
+    TokSimJobOrchestrator,
     build_snapshot_folder_name,
     create_snapshot_layout,
     load_toksim_config,
@@ -18,6 +21,25 @@ from .monitor_routes import current_monitor
 from .sandbox_routes import current_sandbox
 
 router = APIRouter(prefix="/toksim")
+
+_orchestrator: TokSimJobOrchestrator | None = None
+_orch_lock = Lock()
+
+
+def current_orchestrator() -> TokSimJobOrchestrator:
+    """获取进程级 TokSim 后台作业编排器单例，供路由与集成测试共享。"""
+    global _orchestrator
+    with _orch_lock:
+        if _orchestrator is None:
+            _orchestrator = TokSimJobOrchestrator()
+        return _orchestrator
+
+
+def set_current_orchestrator(orchestrator: TokSimJobOrchestrator | None) -> None:
+    """替换或重置全局作业编排器单例，供自动化测试注入 Mock 客户端使用。"""
+    global _orchestrator
+    with _orch_lock:
+        _orchestrator = orchestrator
 
 
 class TokSimExportInput(BaseModel):
@@ -30,6 +52,37 @@ class TokSimExportInput(BaseModel):
     randomSeed: int = Field(default=7, ge=0, le=999999)
     windSpeed: float | None = Field(default=None, ge=0, le=18)
     windBearing: float | None = Field(default=None, ge=0, le=360)
+
+
+class TokSimSchemeSpec(BaseModel):
+    """多方案联调作业中单个对照方案的覆写参数模型（未填项沿用现场基线）。"""
+
+    model_config = ConfigDict(extra="forbid")
+    schemeName: str = Field(default="baseline", min_length=1, max_length=48)
+    windSpeed: float | None = Field(default=None, ge=0, le=18)
+    windBearing: float | None = Field(default=None, ge=0, le=360)
+    durationSec: int | None = Field(default=None, ge=30, le=600)
+    focusPilotAcked: bool | None = None
+    focusNoticeSent: bool | None = None
+    focusPilotDelaySec: float | None = Field(default=None, ge=0, le=60)
+    focusCountermeasureMethod: str | None = Field(default=None, max_length=32)
+
+
+class TokSimJobCreateInput(BaseModel):
+    """提交后台 TokSim 多方案推演作业的入参模型。"""
+
+    model_config = ConfigDict(extra="forbid")
+    focusTargetId: str | None = Field(default=None, max_length=32)
+    durationSec: int = Field(default=120, ge=30, le=600)
+    randomSeed: int = Field(default=7, ge=0, le=999999)
+    schemes: list[TokSimSchemeSpec] = Field(default_factory=lambda: [TokSimSchemeSpec(schemeName="baseline")])
+
+
+class TokSimJobCancelInput(BaseModel):
+    """取消 TokSim 联调作业的可选入参（默认同时清理远端临时任务与想定）。"""
+
+    model_config = ConfigDict(extra="forbid")
+    cleanupRemote: bool = True
 
 
 @router.post("/export")
@@ -102,3 +155,69 @@ def list_toksim_snapshots(response: Response, limit: int = 20) -> dict:
     response.headers["Cache-Control"] = "no-store"
     bounded = max(1, min(100, int(limit)))
     return {"items": current_lake().list_toksim_snapshots(limit=bounded)}
+
+
+@router.post("/jobs")
+def create_toksim_job(data: TokSimJobCreateInput, response: Response) -> dict:
+    """从实时监测当前秒采集全场快照，并提交后台多方案 TokSim 推演作业（立即返回 jobId）。"""
+    response.headers["Cache-Control"] = "no-store"
+    if not data.schemes:
+        raise HTTPException(status_code=422, detail="schemes 方案列表不能为空")
+    try:
+        snapshot = current_sandbox().capture_scene_from_monitor(
+            current_monitor(),
+            data.focusTargetId,
+            duration_sec=data.durationSec,
+            random_seed=data.randomSeed,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    overrides = [
+        SchemeOverride(
+            scheme_name=s.schemeName,
+            wind_speed=s.windSpeed,
+            wind_bearing=s.windBearing,
+            duration_sec=s.durationSec if s.durationSec is not None else data.durationSec,
+            focus_pilot_acked=s.focusPilotAcked,
+            focus_notice_sent=s.focusNoticeSent,
+            focus_pilot_delay_sec=s.focusPilotDelaySec,
+            focus_countermeasure_method=s.focusCountermeasureMethod,
+        )
+        for s in data.schemes
+    ]
+    return current_orchestrator().submit_job(snapshot, overrides, lake=current_lake())
+
+
+@router.get("/jobs")
+def list_toksim_jobs(response: Response, limit: int = 20) -> dict:
+    """列出最近的 TokSim 后台联调作业及其实时新鲜度/过期状态。"""
+    response.headers["Cache-Control"] = "no-store"
+    frame = current_monitor().snapshot()
+    return {"items": current_orchestrator().list_jobs(limit=limit, monitor_frame=frame)}
+
+
+@router.get("/jobs/{job_id}")
+def get_toksim_job(job_id: str, response: Response) -> dict:
+    """查询单个 TokSim 联调作业的阶段进度、各步耗时、对照结果、回放链接及是否过期。"""
+    response.headers["Cache-Control"] = "no-store"
+    frame = current_monitor().snapshot()
+    try:
+        return current_orchestrator().get_job(job_id, monitor_frame=frame)
+    except KeyError as exc:
+        # 内存中不存在时（如后端重启后），回退查询数据湖 Silver 索引记录
+        archived = current_lake().get_toksim_job(job_id)
+        if archived is not None:
+            return {**archived, "archivedOnly": True}
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/jobs/{job_id}/cancel")
+def cancel_toksim_job(job_id: str, response: Response, data: TokSimJobCancelInput | None = None) -> dict:
+    """取消指定 TokSim 联调作业并按需清理远端临时任务与想定。"""
+    response.headers["Cache-Control"] = "no-store"
+    cleanup = True if data is None else bool(data.cleanupRemote)
+    try:
+        return current_orchestrator().cancel_job(job_id, cleanup_remote=cleanup, lake=current_lake())
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc

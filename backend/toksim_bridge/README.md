@@ -12,6 +12,9 @@
 | `scn_writer.py` | 按 Java 想定服务（9288）源码约束将全场快照序列化为 GB2312 XML（`.scn`），支持单因素方案覆写 |
 | `manifest.py` | 生成第 0 秒标准期望清单 `manifest.json`，作为三方字段核对的基准真值 |
 | `scn_diff.py` | 对「原始 `.scn` ↔ 平台再导出 `model.scn` ↔ 引擎第 0 秒 `t0_state.json`」做逐项比对并输出中文 Markdown 报告 |
+| `client.py` | TokSim 9288/8890 HTTP 自动调用客户端：登录与 401 自动刷新重试、上传 `.scn`、克隆模板任务、启停与分页态势拉取 |
+| `orchestrator.py` | 独立后台线程多方案联调编排器：驱动导出→上传→建任务→轮询→拉回三方核对→落盘 `job.json` 与数据湖 Silver 索引 |
+| `result_mapper.py` | 将 TokSim 回放态势与评估指标按 Demo 露头段同口径还原为最近距轨/入带时间/列车交叠/多方案对比，并做实时时钟扣除与过期判定 |
 
 ## 核心字段与单位约定
 
@@ -20,11 +23,11 @@
 3. **Java 9288 兼容性红线**：
    - `JSScnProfile` 只写平台固定字段，布尔值一律写 `true` / `false`（禁止写 `1` / `0`，因为 Java `Boolean.valueOf("1")` 会解析为 `false`）；
    - 快照身份、投影参数、仿真时长、后续列车时刻表写入 `JSEnvironment`（非空自定义参数会被完整保留并再导出）；
-   - 任何 `<Parameter>` **严禁写空字符串 `""`**（Java 会静默丢弃），缺失值统一写 `"none"`，数值 `0` 写 `"0"`；
+   - 任何 `<Parameter>` **严禁写空字符串 `""` 或双引号 `"`**（空串会被 Java 跳过；双引号会被 Java Velocity 模板非转义原样写回破坏 XML），缺失值统一写 `"none"`，数值 `0` 写 `"0"`，`NextDepartures` 采用无引号紧凑串 `车次@进段秒@时刻@限速;...`；
    - 无人机名称固定为 `{目标编号}#{架次号}`（例如 `B#1`），确保与 `CSimTask` 执行者精确匹配且跨架次不冲突。
 
 ## 验收命令
 
 ```powershell
-D:\铁路反无\railway-anti-uav-gis-web\.venv\Scripts\python.exe -m unittest tests/test_toksim_scn_writer.py tests/test_structure.py -v
+D:\铁路反无\railway-anti-uav-gis-web\.venv\Scripts\python.exe -m unittest tests/test_toksim_scn_writer.py tests/test_toksim_client.py tests/test_toksim_orchestrator.py tests/test_toksim_export_api.py tests/test_structure.py -v
 ```
