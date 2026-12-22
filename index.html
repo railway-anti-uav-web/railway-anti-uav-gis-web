@@ -311,7 +311,10 @@
               </div>
               <div class="detail-meta" id="detailMetaLine">T1 重载植保机 · 老张（#P-02）· 电量 21% · 药液 18.0 kg</div>
             </div>
-            <button type="button" class="btn-subtle btn-xs" id="btnSendToSandbox" title="提取当前时刻快照进入推演沙盘对比">转入沙盘</button>
+            <div class="detail-head-actions">
+              <button type="button" class="btn-subtle btn-xs" id="btnSendToSandbox" title="提取当前时刻快照进入推演沙盘对比">转入沙盘</button>
+              <button type="button" class="btn-primary btn-xs" id="btnSendToTokSim" hidden title="抓取当前秒全场快照并自动调用 TokSim 推演对照">转入 TokSim</button>
+            </div>
           </header>
 
           <div id="activeJob" class="job-line"></div>
@@ -339,6 +342,58 @@
             </div>
           </div>
 
+        </section>
+
+        <!-- 2.5 TokSim 联调推演与多方案对比卡片（点击「转入 TokSim」后展开，不影响实时监测时钟） -->
+        <section class="panel-card toksim-card" id="toksimJobCard" hidden aria-label="TokSim 联调推演与结果对比">
+          <header class="card-header">
+            <div class="tier-header-group">
+              <strong>TokSim 联调推演</strong>
+              <span class="toksim-status-pill" id="toksimStatusPill">待发起</span>
+            </div>
+            <div class="detail-head-actions">
+              <button type="button" class="btn-subtle btn-xs" id="btnRerunTokSim" title="按当前实时监测最新状态重新提交推演">重新推演</button>
+              <button type="button" class="btn-subtle btn-xs" id="btnCancelTokSim" hidden title="停止运行并清理远端临时任务与想定">取消</button>
+              <button type="button" class="btn-subtle btn-xs" id="btnCloseTokSimCard" title="隐藏 TokSim 结果卡片并清除地图叠加线">收起</button>
+            </div>
+          </header>
+          <div class="toksim-scheme-bar">
+            <label class="check-row compact-check"><input type="checkbox" checked disabled /><span>基线</span></label>
+            <label class="check-row compact-check"><input type="checkbox" id="chkTokSimWindAlt" checked /><span>改风向对照 (25°)</span></label>
+            <label class="check-row compact-check"><input type="checkbox" id="chkTokSimPilotAlt" /><span>飞手回执对照</span></label>
+          </div>
+          <!-- 过期提示条：原条件已变化时醒目提示，同时保留旧结果以便溯源 -->
+          <div class="toksim-expire-banner" id="toksimExpireBanner" hidden></div>
+          <!-- 失败原因框：展示清晰阶段与中文原因，绝不中断监测页 -->
+          <div class="toksim-error-box" id="toksimErrorBox" hidden></div>
+          <div class="toksim-meta-line" id="toksimMetaLine">点击「转入 TokSim」抓取当前秒全场快照并提交推演。</div>
+          <div class="toksim-table-wrap" id="toksimCompareWrap" hidden>
+            <table class="toksim-table">
+              <thead>
+                <tr>
+                  <th>方案</th>
+                  <th>风险</th>
+                  <th>最近距轨</th>
+                  <th>入100m/30m(余)</th>
+                  <th>首次分叉</th>
+                  <th>回放</th>
+                </tr>
+              </thead>
+              <tbody id="toksimCompareTbody"></tbody>
+            </table>
+          </div>
+          <div class="toksim-legend-bar" id="toksimLegendBar" hidden>
+            <label class="check-row compact-check">
+              <input type="checkbox" id="chkShowTokSimOverlay" checked />
+              <span>地图叠加 TokSim 航迹</span>
+            </label>
+            <div class="toksim-legend-items">
+              <span class="leg-item"><i class="leg-line leg-toksim-base"></i>基线预测</span>
+              <span class="leg-item"><i class="leg-line leg-toksim-alt"></i>方案预测</span>
+              <span class="leg-item"><i class="leg-line leg-observed"></i>监测后续航迹</span>
+            </div>
+            <div class="muted-hint">说明：双端结果一致仅说明模型迁移一致，不代表预测绝对准确。</div>
+          </div>
         </section>
 
         <!-- 处置摘要紧跟预测，详细依据和事件记录按需展开。 -->
@@ -818,6 +873,7 @@
   <script src="./js/monitor_reader.js?v=20261217g"></script>
   <script src="./js/sandbox_reader.js?v=20261217f"></script>
   <script src="./js/plans_reader.js?v=20261217f"></script>
-  <script src="./js/app_controller.js?v=20261217f"></script>
+  <script src="./js/toksim_bridge_ui.js?v=20261222a"></script>
+  <script src="./js/app_controller.js?v=20261222a"></script>
 </body>
 </html>

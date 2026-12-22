@@ -644,6 +644,41 @@ window.createCorridorMap = function createCorridorMap(options = {}) {
     }
   }
 
+  // TokSim 回传预测独立图层：用不同线型区分「基线预测」「方案预测」，与监测页金黄实测航迹清晰隔离。
+  const toksimLayers = L.featureGroup().addTo(map);
+  function showTokSimOverlay(payload, focus = false) {
+    toksimLayers.clearLayers();
+    if (!payload) return;
+    if (Array.isArray(payload.baselineTrailLL) && payload.baselineTrailLL.length > 1) {
+      L.polyline(payload.baselineTrailLL, {
+        color: "#ff9f43",
+        weight: 3.2,
+        dashArray: "10 6",
+        opacity: 0.92,
+        interactive: false
+      }).addTo(toksimLayers);
+    }
+    if (Array.isArray(payload.schemeTrailLL) && payload.schemeTrailLL.length > 1) {
+      L.polyline(payload.schemeTrailLL, {
+        color: "#22d3ee",
+        weight: 3.0,
+        dashArray: "3 6",
+        opacity: 0.92,
+        interactive: false
+      }).addTo(toksimLayers);
+    }
+    if (focus && toksimLayers.getLayers().length > 0) {
+      const width = map.getSize().x;
+      map.stop();
+      map.fitBounds(toksimLayers.getBounds(), {
+        animate: false,
+        maxZoom: 17,
+        paddingTopLeft: [Math.min(408, width * 0.4), 120],
+        paddingBottomRight: [70, 90]
+      });
+    }
+  }
+
   // 独立图层开关接口
   function setLayerVisible(layerKey, visible) {
     const grp = layerGroups[layerKey];
@@ -698,6 +733,7 @@ window.createCorridorMap = function createCorridorMap(options = {}) {
     map,
     renderFrame,
     showSandboxOverlay,
+    showTokSimOverlay,
     setLayerVisible,
     setBaseTileMode,
     setInteractionMode,

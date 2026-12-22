@@ -40,6 +40,7 @@
   let coordPickArmed = false;
   let sandboxReader = null;
   let plansReader = null;
+  let toksimBridgeUI = null;
   let activeTrial = null, displayedTrial = null, lastTrial = null;
 
   // 2. 初始化走廊全局 GIS 地图与左下联动 250 m 局部预测窗
@@ -800,6 +801,7 @@
     document.getElementById("selectedTargetCard").hidden = !target;
     document.getElementById("responseCard").hidden = !target;
     document.getElementById("btnSendToSandbox").disabled = backendMode || frame.reviewMode || !canCompare(target);
+    toksimBridgeUI?.syncTarget(frame, target);
     const closeupBadge = document.getElementById("closeupRiskBadge");
     const closeupTitle = document.getElementById("closeupTitle");
 
@@ -1094,6 +1096,10 @@
         world.seekHistorySnapshot(sec, targetId, rev, sessionId);
       }
     });
+    toksimBridgeUI = window.createTokSimBridgeUI?.({
+      getLiveFrame: () => world.getViewFrame(),
+      corridorMap
+    }) || null;
     world.start(frame => {
       renderTopbar(frame);
       renderMonitorWorkspace(frame);
