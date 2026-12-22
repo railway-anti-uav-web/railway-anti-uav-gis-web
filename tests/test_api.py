@@ -42,6 +42,7 @@ class Api(unittest.IsolatedAsyncioTestCase):
                                       "/api/v1/lake/frames", "/api/v1/lake/sandbox-runs",
                                       "/api/v1/lake/sandbox-runs/{run_id}",
                                       "/api/v1/lake/export-gold", "/api/v1/lake/reset-plans",
+                                      "/api/v1/toksim/export", "/api/v1/toksim/snapshots",
                                       "/api/v1/engine/run", "/api/v1/work", "/api/v1/performance",
                                       "/api/v1/environment/wind", "/api/v1/environment/weather-slots",
                                       "/api/v1/classify", "/api/v1/advise", "/api/v1/reschedule",

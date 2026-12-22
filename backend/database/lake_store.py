@@ -88,6 +88,7 @@ class LakeStore:
             self.bronze_dir / "operator_commands",
             self.bronze_dir / "telemetry_frames",
             self.bronze_dir / "sandbox_trials",
+            self.bronze_dir / "toksim_exports",
             self.silver_dir / "frames",
             self.silver_dir / "sandbox" / "runs",
             self.gold_dir,
@@ -846,6 +847,181 @@ class LakeStore:
                 "lastRefreshedAt": gold_refreshed_at,
             },
             "recentSandboxRuns": self.list_sandbox_runs(limit=5),
+        }
+
+    def save_toksim_snapshot(
+        self,
+        *,
+        snapshot_id: str,
+        session_id: str,
+        source_sec: int,
+        source_clock: str,
+        focus_target_id: str,
+        focus_flight_id: int | None,
+        drone_count: int,
+        train_count: int,
+        wind_speed: float,
+        wind_bearing: float,
+        folder_path: str,
+        scn_path: str,
+        manifest_path: str,
+        meta: dict | None = None,
+    ) -> None:
+        """在 Silver 层登记一次 TokSim 全场快照导出索引，同时向 Bronze 写入导出审计记录。"""
+        now = _now_iso()
+        meta_obj = meta or {}
+        self.record_bronze(
+            "toksim_exports",
+            {
+                "snapshotId": snapshot_id,
+                "sessionId": session_id,
+                "sourceSec": source_sec,
+                "sourceClock": source_clock,
+                "focusTargetId": focus_target_id,
+                "focusFlightId": focus_flight_id,
+                "folderPath": folder_path,
+                "scnPath": scn_path,
+                "manifestPath": manifest_path,
+            },
+            origin_type="operator_action",
+        )
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO toksim_snapshots (
+                    snapshot_id, session_id, source_sec, source_clock,
+                    focus_target_id, focus_flight_id, drone_count, train_count,
+                    wind_speed, wind_bearing, folder_path, scn_path, manifest_path,
+                    created_at, meta_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    snapshot_id,
+                    session_id,
+                    int(source_sec),
+                    source_clock,
+                    focus_target_id,
+                    focus_flight_id,
+                    int(drone_count),
+                    int(train_count),
+                    float(wind_speed),
+                    float(wind_bearing),
+                    folder_path,
+                    scn_path,
+                    manifest_path,
+                    now,
+                    _json_dumps(meta_obj),
+                ),
+            )
+            self._conn.commit()
+
+    def list_toksim_snapshots(self, limit: int = 20) -> list[dict]:
+        """按导出时间倒序查询最近的 TokSim 全场快照索引记录。"""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT snapshot_id, session_id, source_sec, source_clock,
+                       focus_target_id, focus_flight_id, drone_count, train_count,
+                       wind_speed, wind_bearing, folder_path, scn_path, manifest_path,
+                       created_at, meta_json
+                FROM toksim_snapshots
+                ORDER BY created_at DESC
+                LIMIT ?
+                """,
+                (int(limit),),
+            ).fetchall()
+        return [
+            {
+                "snapshotId": r["snapshot_id"],
+                "sessionId": r["session_id"],
+                "sourceSec": r["source_sec"],
+                "sourceClock": r["source_clock"],
+                "focusTargetId": r["focus_target_id"],
+                "focusFlightId": r["focus_flight_id"],
+                "droneCount": r["drone_count"],
+                "trainCount": r["train_count"],
+                "windSpeed": r["wind_speed"],
+                "windBearing": r["wind_bearing"],
+                "folderPath": r["folder_path"],
+                "scnPath": r["scn_path"],
+                "manifestPath": r["manifest_path"],
+                "createdAt": r["created_at"],
+                "meta": json.loads(r["meta_json"] or "{}"),
+            }
+            for r in rows
+        ]
+
+    def upsert_toksim_job(
+        self,
+        *,
+        job_id: str,
+        snapshot_id: str,
+        scheme_name: str,
+        status: str,
+        toksim_scn_id: str = "",
+        toksim_task_id: str = "",
+        error_msg: str = "",
+        job_file_path: str = "",
+        meta: dict | None = None,
+    ) -> None:
+        """写入或更新一条 TokSim 联调推演作业状态记录（供阶段 3 编排器与前端查询状态）。"""
+        now = _now_iso()
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT created_at FROM toksim_jobs WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            created_at = existing["created_at"] if existing else now
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO toksim_jobs (
+                    job_id, snapshot_id, scheme_name, status,
+                    toksim_scn_id, toksim_task_id, error_msg, job_file_path,
+                    created_at, updated_at, meta_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    job_id,
+                    snapshot_id,
+                    scheme_name,
+                    status,
+                    toksim_scn_id,
+                    toksim_task_id,
+                    error_msg,
+                    job_file_path,
+                    created_at,
+                    now,
+                    _json_dumps(meta or {}),
+                ),
+            )
+            self._conn.commit()
+
+    def get_toksim_job(self, job_id: str) -> dict | None:
+        """按作业 ID 查询单条 TokSim 联调作业索引记录。"""
+        with self._lock:
+            r = self._conn.execute(
+                """
+                SELECT job_id, snapshot_id, scheme_name, status,
+                       toksim_scn_id, toksim_task_id, error_msg, job_file_path,
+                       created_at, updated_at, meta_json
+                FROM toksim_jobs WHERE job_id = ?
+                """,
+                (job_id,),
+            ).fetchone()
+        if r is None:
+            return None
+        return {
+            "jobId": r["job_id"],
+            "snapshotId": r["snapshot_id"],
+            "schemeName": r["scheme_name"],
+            "status": r["status"],
+            "toksimScnId": r["toksim_scn_id"],
+            "toksimTaskId": r["toksim_task_id"],
+            "errorMsg": r["error_msg"],
+            "jobFilePath": r["job_file_path"],
+            "createdAt": r["created_at"],
+            "updatedAt": r["updated_at"],
+            "meta": json.loads(r["meta_json"] or "{}"),
         }
 
 
