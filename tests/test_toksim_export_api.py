@@ -9,7 +9,7 @@ import unittest
 
 from fastapi.testclient import TestClient
 
-from backend.api.monitor_routes import current_monitor
+from backend.api.monitor_routes import current_monitor, reset_current_monitor
 from backend.api.sandbox_routes import reset_current_sandbox
 from backend.database import reset_current_lake
 from backend.main import app
@@ -26,13 +26,14 @@ class TestTokSimExportApi(unittest.TestCase):
         self._old_out = os.environ.get("TOKSIM_OUTPUT_ROOT")
         os.environ["RAILWAY_DATA_LAKE_DIR"] = str(Path(self._tmp.name) / "lake")
         os.environ["TOKSIM_OUTPUT_ROOT"] = str(Path(self._tmp.name) / "toksim_runs")
+        # 必须先重建数据湖单例，再重建监测与沙盘单例，避免监测实例持有已关闭的旧数据库连接
         reset_current_lake()
+        reset_current_monitor()
         reset_current_sandbox()
         self.client = TestClient(app)
 
     def tearDown(self) -> None:
-        """关闭测试数据湖并恢复环境变量。"""
-        reset_current_lake()
+        """关闭测试数据湖并恢复环境变量与全局监测/沙盘单例。"""
         if self._old_lake is None:
             os.environ.pop("RAILWAY_DATA_LAKE_DIR", None)
         else:
@@ -41,6 +42,9 @@ class TestTokSimExportApi(unittest.TestCase):
             os.environ.pop("TOKSIM_OUTPUT_ROOT", None)
         else:
             os.environ["TOKSIM_OUTPUT_ROOT"] = self._old_out
+        reset_current_lake()
+        reset_current_monitor()
+        reset_current_sandbox()
         self._tmp.cleanup()
 
     def test_midflight_full_scene_export_and_signal_lost_tolerance(self) -> None:
