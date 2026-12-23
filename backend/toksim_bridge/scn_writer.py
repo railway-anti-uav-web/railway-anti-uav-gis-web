@@ -31,12 +31,19 @@ _NET_OFFSET_LON = -0.00010
 
 @dataclass(frozen=True)
 class SchemeOverride:
-    """基于同一份全场快照派生不同对照方案时允许覆写的单因素条件（未设字段保持基线原值）。"""
+    """基于同一份全场快照派生不同对照方案时允许覆写的单因素条件（未设字段保持基线原值）。
+
+    其中 `speed_up_ratio` 用于在克隆创建 TokSim 任务时显式指定推演倍速：
+    - `None`：沿用模板任务原有倍速配置；
+    - `0`：不限速快算（沙盘快速对照模式）；
+    - 正数（如 `1`、`2`、`4`）：按指定倍速持续推进（例如 `1` 表示 1 倍速实时节奏）。
+    """
 
     scheme_name: str = "baseline"
     wind_speed: float | None = None
     wind_bearing: float | None = None
     duration_sec: int | None = None
+    speed_up_ratio: float | None = None
     focus_pilot_acked: bool | None = None
     focus_notice_sent: bool | None = None
     focus_pilot_delay_sec: float | None = None

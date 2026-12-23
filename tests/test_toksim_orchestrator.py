@@ -22,7 +22,10 @@ from backend.toksim_bridge import TokSimClient, TokSimConfig, TokSimJobOrchestra
 
 def _build_mock_transport(exec_dir: Path, *, fail_mode: str | None = None, slow_poll: bool = False):
     """构造可模拟 9288/8890 全套接口并回写运行副本 model.scn / t0_state.json 的 MockTransport。"""
-    state = {"seq": 0, "scn_bytes": {}, "task_scn": {}, "polls": {}, "ended": [], "deleted_tasks": [], "deleted_scns": []}
+    state = {
+        "seq": 0, "scn_bytes": {}, "task_scn": {}, "created_sim_configs": {},
+        "polls": {}, "ended": [], "deleted_tasks": [], "deleted_scns": [],
+    }
 
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -70,6 +73,7 @@ def _build_mock_transport(exec_dir: Path, *, fail_mode: str | None = None, slow_
             tid = f"task-mock-{state['seq']}"
             scn_id = body["sim_config"]["scenarios"][0]["id"]
             state["task_scn"][tid] = (scn_id, body["task_name"])
+            state["created_sim_configs"][tid] = dict(body.get("sim_config") or {})
             return httpx.Response(200, json={"code": 200, "data": {"task_id": tid}})
 
         if "/toksim/reinforcement/task/start/" in path:
@@ -311,6 +315,39 @@ class TestTokSimOrchestratorAndRoutes(unittest.TestCase):
         self.assertTrue(state["ended"])
         self.assertTrue(state["deleted_tasks"])
         self.assertTrue(state["deleted_scns"])
+
+    def test_job_explicit_speed_up_ratio_forwarding(self) -> None:
+        """验证提交作业时作业级与方案级 speedUpRatio 能准确透传给 TokSim 任务创建接口。"""
+        _orch, state = self._install_mock_orch()
+        resp = self.client.post(
+            "/api/v1/toksim/jobs",
+            json={
+                "focusTargetId": "B",
+                "durationSec": 120,
+                "speedUpRatio": 1,
+                "schemes": [
+                    {"schemeName": "baseline"},
+                    {"schemeName": "fast_compare", "windBearing": 25.0, "speedUpRatio": 0},
+                ],
+            },
+        )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        job_id = resp.json()["jobId"]
+
+        job = None
+        for _ in range(80):
+            job = self.client.get(f"/api/v1/toksim/jobs/{job_id}").json()
+            if job["status"] in ("completed", "failed"):
+                break
+            time.sleep(0.05)
+
+        self.assertEqual(job["status"], "completed", job)
+        by_name = {s["schemeName"]: s for s in job["schemes"]}
+        # baseline 继承作业级 1 倍速持续推演；fast_compare 按方案级显式覆盖为 0 不限速快算
+        self.assertEqual(by_name["baseline"]["speedUpRatio"], 1.0)
+        self.assertEqual(by_name["fast_compare"]["speedUpRatio"], 0.0)
+        self.assertEqual(state["created_sim_configs"][by_name["baseline"]["taskId"]]["speed_up_ratio"], 1)
+        self.assertEqual(state["created_sim_configs"][by_name["fast_compare"]["taskId"]]["speed_up_ratio"], 0)
 
 
 if __name__ == "__main__":

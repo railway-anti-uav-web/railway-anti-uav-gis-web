@@ -123,6 +123,7 @@ class TokSimJobOrchestrator:
             scheme_states={
                 ov.scheme_name: {
                     "schemeName": ov.scheme_name,
+                    "speedUpRatio": ov.speed_up_ratio,
                     "status": "queued",
                     "statusLabel": _STAGE_LABELS["queued"],
                     "scnId": None,
@@ -269,7 +270,7 @@ class TokSimJobOrchestrator:
             if rec.cancel_event.is_set():
                 return False
 
-            # B. 克隆模板任务创建新任务
+            # B. 克隆模板任务创建新任务（显式透传方案倍速，None 时沿用模板任务默认倍速）
             set_stage("creating_task")
             t0 = time.monotonic()
             duration = rec.snapshot.identity.duration_sec if ov.duration_sec is None else int(ov.duration_sec)
@@ -279,6 +280,7 @@ class TokSimJobOrchestrator:
                 scn_name,
                 task_name,
                 duration_sec=duration,
+                speed_up_ratio=ov.speed_up_ratio,
                 description=f"Demo 作业 {rec.job_id} 方案 {ov.scheme_name}",
             )
             st["taskId"] = task_id
@@ -294,10 +296,13 @@ class TokSimJobOrchestrator:
             client.start_task(task_id)
             st["timings"]["startSec"] = round(time.monotonic() - t0, 3)
 
-            # D. 轮询直到结束、运行错误、取消或超时
+            # D. 轮询直到结束、运行错误、取消或超时（有限倍速持续推演自动放宽等待上限，避免误判超时）
             set_stage("running")
             t_run0 = time.monotonic()
-            deadline = t_run0 + self._max_wait_sec
+            wait_limit = self._max_wait_sec
+            if ov.speed_up_ratio is not None and 0.0 < float(ov.speed_up_ratio) < 1000.0:
+                wait_limit = max(wait_limit, duration / float(ov.speed_up_ratio) + 60.0)
+            deadline = t_run0 + wait_limit
             final_basic: dict[str, Any] = {}
             while True:
                 if rec.cancel_event.is_set():

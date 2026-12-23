@@ -55,13 +55,15 @@ class TokSimExportInput(BaseModel):
 
 
 class TokSimSchemeSpec(BaseModel):
-    """多方案联调作业中单个对照方案的覆写参数模型（未填项沿用现场基线）。"""
+    """多方案联调作业中单个对照方案的覆写参数模型（未填项沿用现场基线或作业级配置）。"""
 
     model_config = ConfigDict(extra="forbid")
     schemeName: str = Field(default="baseline", min_length=1, max_length=48)
     windSpeed: float | None = Field(default=None, ge=0, le=18)
     windBearing: float | None = Field(default=None, ge=0, le=360)
     durationSec: int | None = Field(default=None, ge=30, le=600)
+    # 推演倍速：0 表示不限速快算，正数表示指定倍速（如 1 为 1 倍速持续推演），None 沿用作业级或模板默认
+    speedUpRatio: float | None = Field(default=None, ge=0)
     focusPilotAcked: bool | None = None
     focusNoticeSent: bool | None = None
     focusPilotDelaySec: float | None = Field(default=None, ge=0, le=60)
@@ -75,6 +77,8 @@ class TokSimJobCreateInput(BaseModel):
     focusTargetId: str | None = Field(default=None, max_length=32)
     durationSec: int = Field(default=120, ge=30, le=600)
     randomSeed: int = Field(default=7, ge=0, le=999999)
+    # 作业级默认推演倍速：0=不限速快算，1=1倍速持续推演，None=沿用模板任务默认倍速
+    speedUpRatio: float | None = Field(default=None, ge=0)
     schemes: list[TokSimSchemeSpec] = Field(default_factory=lambda: [TokSimSchemeSpec(schemeName="baseline")])
 
 
@@ -179,6 +183,7 @@ def create_toksim_job(data: TokSimJobCreateInput, response: Response) -> dict:
             wind_speed=s.windSpeed,
             wind_bearing=s.windBearing,
             duration_sec=s.durationSec if s.durationSec is not None else data.durationSec,
+            speed_up_ratio=s.speedUpRatio if s.speedUpRatio is not None else data.speedUpRatio,
             focus_pilot_acked=s.focusPilotAcked,
             focus_notice_sent=s.focusNoticeSent,
             focus_pilot_delay_sec=s.focusPilotDelaySec,

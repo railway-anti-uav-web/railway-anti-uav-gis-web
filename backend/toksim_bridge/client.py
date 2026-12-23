@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import copy
+import math
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -215,9 +216,29 @@ class TokSimClient:
             raise TokSimClientError("get_task_basic", f"查询任务状态失败，未返回任务信息（task_id={task_id}）")
         return data
 
+    @staticmethod
+    def _normalize_speed_up_ratio(speed_up_ratio: float | int) -> int | float:
+        """校验并规范化 TokSim 推演倍速：0 表示不限速快算，正数表示指定倍速，拒绝负数与非有限值。"""
+        if isinstance(speed_up_ratio, bool) or not isinstance(speed_up_ratio, (int, float)):
+            raise TokSimClientError("clone_task", f"推演倍速必须为非负数值，收到：{speed_up_ratio!r}")
+        val = float(speed_up_ratio)
+        if not math.isfinite(val) or val < 0.0:
+            raise TokSimClientError("clone_task", f"推演倍速不能为负数或无效数值，收到：{speed_up_ratio!r}")
+        if val == 0.0:
+            return 0
+        return int(val) if val.is_integer() else val
+
     def clone_task_from_template(self, scn_id: str, scn_name: str, task_name: str, *,
-                                 duration_sec: int = 120, description: str = "") -> str:
-        """读取模板任务配置，保留智能体与评估模型绑定，仅替换想定与任务名后创建新推演任务。"""
+                                 duration_sec: int = 120,
+                                 speed_up_ratio: float | None = None,
+                                 description: str = "") -> str:
+        """读取模板任务配置，保留智能体与评估模型绑定，仅替换想定、任务名、最大步数与可选倍速。
+
+        当显式传入 `speed_up_ratio` 时：
+        - `0` 写入 `sim_config.speed_up_ratio = 0`，供引擎以不限速快算模式运行；
+        - 正数（如 `1`）写入对应倍速，供持续推演按实时或指定倍速推进；
+        - 传 `None`（默认）时保留模板任务原有倍速不变，确保向后兼容。
+        """
         tpl_id = self.config.template_task_id
         if not tpl_id:
             raise TokSimClientError("clone_task", "未配置 template_task_id，请先在 toksim.local.json 中填写模板任务 ID")
@@ -233,6 +254,8 @@ class TokSimClient:
             }
         ]
         sim_cfg["max_step"] = int(duration_sec)
+        if speed_up_ratio is not None:
+            sim_cfg["speed_up_ratio"] = self._normalize_speed_up_ratio(speed_up_ratio)
 
         body: dict[str, Any] = {
             "project_id": self.config.project_id or tpl.get("project_id") or "",

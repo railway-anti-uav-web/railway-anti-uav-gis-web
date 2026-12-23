@@ -130,8 +130,25 @@ class TestTokSimClient(unittest.TestCase):
                 task_id = client.clone_task_from_template(scn_id, "测试想定", "测试任务", duration_sec=120)
                 self.assertEqual(task_id, "task-new-001")
                 self.assertEqual(state["created_payload"]["sim_config"]["max_step"], 120)
+                # 未传 speed_up_ratio 时应沿用模板任务原有倍速
+                self.assertEqual(state["created_payload"]["sim_config"]["speed_up_ratio"], 9007199254740991)
                 self.assertEqual(state["created_payload"]["sim_config"]["scenarios"][0]["id"], "scn-new-001")
                 self.assertNotIn("engine_name", state["created_payload"]["sim_config"])
+
+                # 显式传入 1 倍速持续推演与 0 不限速快算，验证精确写入 sim_config.speed_up_ratio
+                client.clone_task_from_template(scn_id, "测试想定", "持续推演", duration_sec=120, speed_up_ratio=1)
+                self.assertEqual(state["created_payload"]["sim_config"]["speed_up_ratio"], 1)
+                client.clone_task_from_template(scn_id, "测试想定", "快算推演", duration_sec=120, speed_up_ratio=0)
+                self.assertEqual(state["created_payload"]["sim_config"]["speed_up_ratio"], 0)
+                client.clone_task_from_template(scn_id, "测试想定", "半倍速", duration_sec=120, speed_up_ratio=0.5)
+                self.assertEqual(state["created_payload"]["sim_config"]["speed_up_ratio"], 0.5)
+
+                # 非法负数或布尔倍速应被显式拦截
+                with self.assertRaises(TokSimClientError) as bad_spd:
+                    client.clone_task_from_template(scn_id, "测试想定", "非法倍速", speed_up_ratio=-1)
+                self.assertEqual(bad_spd.exception.stage, "clone_task")
+                with self.assertRaises(TokSimClientError):
+                    client.clone_task_from_template(scn_id, "测试想定", "布尔倍速", speed_up_ratio=True)  # type: ignore[arg-type]
 
                 self.assertTrue(client.start_task(task_id))
                 self.assertEqual(client.get_task_basic(task_id)["task_status"], 2)
