@@ -122,6 +122,44 @@ CREATE TABLE IF NOT EXISTS lake_sandbox_runs (
 
 CREATE INDEX IF NOT EXISTS idx_lake_sandbox_runs_created
     ON lake_sandbox_runs(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS toksim_snapshots (
+    snapshot_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    source_sec INTEGER NOT NULL,
+    source_clock TEXT NOT NULL,
+    focus_target_id TEXT NOT NULL,
+    focus_flight_id INTEGER,
+    drone_count INTEGER NOT NULL DEFAULT 0,
+    train_count INTEGER NOT NULL DEFAULT 0,
+    wind_speed REAL NOT NULL DEFAULT 0.0,
+    wind_bearing REAL NOT NULL DEFAULT 0.0,
+    folder_path TEXT NOT NULL,
+    scn_path TEXT NOT NULL,
+    manifest_path TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    meta_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE INDEX IF NOT EXISTS idx_toksim_snapshots_created
+    ON toksim_snapshots(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS toksim_jobs (
+    job_id TEXT PRIMARY KEY,
+    snapshot_id TEXT NOT NULL,
+    scheme_name TEXT NOT NULL,
+    status TEXT NOT NULL,
+    toksim_scn_id TEXT NOT NULL DEFAULT '',
+    toksim_task_id TEXT NOT NULL DEFAULT '',
+    error_msg TEXT NOT NULL DEFAULT '',
+    job_file_path TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    meta_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE INDEX IF NOT EXISTS idx_toksim_jobs_snapshot
+    ON toksim_jobs(snapshot_id, created_at DESC);
 """
 
 

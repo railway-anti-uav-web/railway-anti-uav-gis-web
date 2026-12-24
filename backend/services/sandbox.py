@@ -11,6 +11,7 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 from functools import lru_cache
 import json
+from math import atan2, pi
 from pathlib import Path
 from statistics import median
 from threading import Lock
@@ -36,6 +37,15 @@ from model_library.trajectory import advance_route
 
 from .countermeasures import ALL_METHOD_ORDER, TIER_TAGS, execute_device, nearest_station
 from .entry.targets import fields
+from backend.toksim_bridge import (
+    DroneSnapshot,
+    ProjectionSpec,
+    RailwaySectionSnapshot,
+    SceneSnapshot,
+    SnapshotIdentity,
+    StationSnapshot,
+    TrainSnapshot,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -401,6 +411,258 @@ class SandboxService:
         )
         self._save(snap)
         return self._serialize_baseline(snap)
+
+    def capture_scene_from_monitor(
+        self,
+        monitor,
+        focus_target_id: str | None = None,
+        *,
+        duration_sec: int = 120,
+        random_seed: int = 7,
+    ) -> SceneSnapshot:
+        """在监测锁内一次性深拷贝全场所有在空无人机、列车、后续时刻表、站点、风场与响应进度，出锁后再组装不可变全场快照。"""
+        # 先触发一次观测刷新，确保时钟推进到最新整秒后再进锁采样
+        frame = monitor.snapshot()
+        with monitor._lock:
+            active_raw = deepcopy(monitor.world.fleet.active)
+            if not active_raw:
+                raise ValueError("当前实时监测无在空目标，无法导出全场快照")
+            chosen_id = focus_target_id if focus_target_id in active_raw else frame["targets"][0]["id"]
+            rail_copy = deepcopy(monitor.world.rail)
+            wind_spd = float(monitor.world.speed)
+            wind_brg = float(monitor.world.bearing)
+            auto_weather = bool(monitor.world.auto_weather)
+            source_sec = int(monitor.world.clock.seconds)
+            source_clock = monitor.world.clock.label
+            session_id = monitor._session
+            scene_key = getattr(monitor, "_scene", "gust")
+            stations_raw = deepcopy(monitor._stations)
+            labels_raw = deepcopy(monitor._labels)
+            contacts_raw = deepcopy(monitor._contacts)
+            lost_raw = {k: (obs_sec, deepcopy(frozen)) for k, (obs_sec, frozen) in monitor._lost.items()}
+            trails_raw = {k: list(v) for k, v in monitor._trails.items()}
+
+        # ---- 以下全部在锁外完成坐标换算与结构装配，严禁阻塞实时监测时钟 ----
+        track = rail_copy.track
+        if track is None:
+            raise ValueError("当前场景缺少铁路几何 Track，无法导出全场快照")
+
+        # 1. 按西露头段(0) → 大杨家坳短隧(-1) → 东露头段(1) 顺序还原全部铁路分段经纬度
+        grouped_edges: dict[int, list] = {}
+        for edge in track.edges:
+            grouped_edges.setdefault(int(edge.section), []).append(edge)
+        sections: list[RailwaySectionSnapshot] = []
+        for sec_idx in (0, -1, 1):
+            edges = grouped_edges.get(sec_idx)
+            if not edges:
+                continue
+            pts_ll: list[tuple[float, float]] = []
+            for e in edges:
+                a_ll = xy_to_ll(e.a)
+                b_ll = xy_to_ll(e.b)
+                if not pts_ll:
+                    pts_ll.append((float(a_ll[0]), float(a_ll[1])))
+                pts_ll.append((float(b_ll[0]), float(b_ll[1])))
+            sections.append(
+                RailwaySectionSnapshot(
+                    section_index=sec_idx,
+                    kind="tunnel" if sec_idx == -1 else "exposed",
+                    name=str(edges[0].name),
+                    points_ll=tuple(pts_ll),
+                )
+            )
+
+        # 2. 站点列表（保留站点名称、探测半径与允许的柔性驱离手段清单）
+        default_methods = ("acoustic", "gps_spoof", "rf_rth", "laser_dazzle")
+        stations = tuple(
+            StationSnapshot(
+                station_id=str(st.get("id") or f"ST-{idx + 1}"),
+                name=str(st.get("name") or f"监测站-{idx + 1}"),
+                station_type=str(st.get("type") or "监测/反制"),
+                range_meters=float(st.get("rangeMeters") or 1500.0),
+                lat=float(st["coord"][0]),
+                lon=float(st["coord"][1]),
+                methods=tuple(st.get("methods") or default_methods),
+            )
+            for idx, st in enumerate(stations_raw)
+            if st.get("coord")
+        )
+
+        # 3. 全部在空无人机（信号中断架次不报错，标记 SignalLost=True 一起导出）
+        alt_by_symbol = {"sprayer": 22.0, "camera": 28.0, "cargo": 26.0}
+        drones: list[DroneSnapshot] = []
+        for tid, live_flight in active_raw.items():
+            key = (tid, live_flight.flight_id)
+            signal_lost = key in lost_raw
+            # 信号中断时使用最后一次收到的冻结观测状态，避免把未观测真值当作当前快照
+            flight = lost_raw[key][1] if signal_lost else live_flight
+            profile = labels_raw.get(tid, {})
+            contact = contacts_raw.get(key, {})
+            contactable = bool(flight.registered or contact.get("state") == "contact")
+
+            cur_ll = xy_to_ll(flight.state.position)
+            home_ll = xy_to_ll(flight.work.origin)
+            alt_m = float(alt_by_symbol.get(flight.work.symbol, 25.0))
+            route_ll = tuple(
+                (float(ll[0]), float(ll[1]), alt_m)
+                for ll in (xy_to_ll(pt) for pt in flight.work.points)
+            )
+            # 由当前位置指向下一航点推算初始航向角（0=正北，90=正东）
+            wp_idx = int(flight.state.index) % max(1, len(flight.work.points))
+            nxt_pt = flight.work.points[wp_idx]
+            dx, dy = nxt_pt.x - flight.state.position.x, nxt_pt.y - flight.state.position.y
+            if abs(dx) < 1e-4 and abs(dy) < 1e-4:
+                trail = trails_raw.get(key) or []
+                if len(trail) >= 2 and trail[-2] != trail[-1]:
+                    p0, p1 = ll_to_xy(trail[-2]), ll_to_xy(trail[-1])
+                    dx, dy = p1.x - p0.x, p1.y - p0.y
+            heading_deg = round((atan2(dx, dy) * 180.0 / pi + 360.0) % 360.0, 2) if (abs(dx) > 1e-4 or abs(dy) > 1e-4) else 0.0
+
+            # 区分实测资源与未报备未知资源：未报备目标若电量为估计值须标明 battery_source="estimate"
+            job = flight.state.job
+            battery_val = float(job.battery) if job.battery is not None else None
+            battery_source = "measured" if flight.registered else ("estimate" if battery_val is not None else "unknown")
+            payload_val = float(job.payload) if job.payload is not None else None
+            rated_val = float(flight.work.rated_payload) if flight.work.rated_payload is not None else None
+
+            # 响应与驱离状态（严格只取快照时刻已知事实，绝不提前泄露未来回执）
+            resp = flight.response
+            cm = flight.countermeasure
+            notice_sent = bool(resp is not None)
+            pilot_acked = bool(resp is not None and resp.ack is not None)
+            resp_elapsed = float(max(0.0, source_sec - resp.notice)) if resp is not None else 0.0
+            resp_stage = str(cm.display().get("stage") if cm is not None else (resp.stage if resp is not None else "idle"))
+            cm_method = str(cm.method_key) if cm is not None else "none"
+
+            guide_ll = profile.get("guideTargetLL")
+            guide_lat = float(guide_ll[0]) if guide_ll and len(guide_ll) >= 2 else None
+            guide_lon = float(guide_ll[1]) if guide_ll and len(guide_ll) >= 2 else None
+
+            drones.append(
+                DroneSnapshot(
+                    target_id=tid,
+                    flight_id=int(flight.flight_id),
+                    entity_name=f"{tid}#{int(flight.flight_id)}",
+                    title=str(profile.get("title") or tid),
+                    model_name=str(profile.get("modelName") or "多旋翼无人机"),
+                    symbol=str(flight.work.symbol),
+                    registered=bool(flight.registered),
+                    # 报备状态与白名单分开表达：仅已报备且远离核心区非重点风险任务默认按非白名单参与风险评估
+                    whitelist=False,
+                    contactable=contactable,
+                    signal_lost=signal_lost,
+                    current_lat=float(cur_ll[0]),
+                    current_lon=float(cur_ll[1]),
+                    alt_m=alt_m,
+                    heading_deg=heading_deg,
+                    home_lat=float(home_ll[0]),
+                    home_lon=float(home_ll[1]),
+                    route_ll=route_ll,
+                    next_wp_index=wp_idx,
+                    phase=str(job.phase),
+                    hold_left_sec=float(job.wait),
+                    # Demo 作业行为模型在到达末航点后转为“作业返航”而非直接回到第 0 航点循环
+                    loop=False,
+                    battery=battery_val,
+                    battery_source=battery_source,
+                    payload=payload_val,
+                    rated_payload=rated_val,
+                    base_speed=float(flight.work.base_speed),
+                    cruise_speed=float(flight.work.speed),
+                    field_code=str(profile.get("fieldCode") or "none"),
+                    field_name=str(profile.get("fieldName") or "none"),
+                    notice_sent=notice_sent,
+                    pilot_acked=pilot_acked,
+                    response_elapsed_sec=resp_elapsed,
+                    response_stage=resp_stage,
+                    countermeasure_method=cm_method,
+                    guide_target_lat=guide_lat,
+                    guide_target_lon=guide_lon,
+                    exit_desired_speed=float(profile.get("exitDesiredSpeed", 4.6)),
+                    pilot_delay_sec=float(profile.get("pilotDelaySec", 6.0)),
+                )
+            )
+
+        # 4. 在途或 15 秒内即将进段列车 + 后续待发班次时刻表
+        rail_snap = rail_copy.snapshot(source_sec)
+        trains: list[TrainSnapshot] = []
+        for tr in rail_snap.get("trains") or []:
+            speed_kmh = float(tr.get("speedKmh", 235.0))
+            actual_entry = tr.get("actualEntry")
+            delay_sec = float(tr["entrySec"] - actual_entry) if actual_entry is not None and tr["entrySec"] > actual_entry else 0.0
+            limit_kmh = speed_kmh if speed_kmh < 234.0 else None
+            coord = tr.get("coord") or xy_to_ll(track.edges[0].a)
+            trains.append(
+                TrainSnapshot(
+                    train_id=str(tr["trainId"]),
+                    train_code=str(tr["code"]),
+                    direction="eastbound",
+                    mileage_m=float(tr.get("chainageMeters", 0.0)),
+                    speed_mps=float(tr.get("speedMps", 65.28)),
+                    speed_kmh=speed_kmh,
+                    entry_sec=float(tr.get("entrySec", source_sec)),
+                    delay_sec=delay_sec,
+                    speed_limit_kmh=limit_kmh,
+                    approaching=bool(tr.get("approaching", False)),
+                    eta_portal_sec=float(tr.get("etaPortalSec", 0.0)),
+                    in_tunnel=bool(tr.get("inTunnel", False)),
+                    section_index=int(tr.get("sectionIndex", 0)),
+                    lat=float(coord[0]),
+                    lon=float(coord[1]),
+                    heading_deg=float(tr.get("bearingDeg", 75.0)),
+                )
+            )
+        # 若当前瞬间恰好无在途及 15 秒内待进段列车，仍保留下一班待发车次供 TokSim 挂接铁路正线
+        if not trains and rail_snap.get("timetable"):
+            nxt = rail_snap["timetable"][0]
+            portal = track.sample(0.0)
+            trains.append(
+                TrainSnapshot(
+                    train_id="TR-NEXT-1",
+                    train_code=str(nxt["code"]),
+                    direction="eastbound",
+                    mileage_m=0.0,
+                    speed_mps=round(float(nxt["speedKmh"]) / 3.6, 2),
+                    speed_kmh=float(nxt["speedKmh"]),
+                    entry_sec=float(nxt["entrySec"]),
+                    delay_sec=0.0,
+                    speed_limit_kmh=float(nxt["speedKmh"]) if float(nxt["speedKmh"]) < 234.0 else None,
+                    approaching=True,
+                    eta_portal_sec=max(0.0, float(nxt["entrySec"]) - source_sec),
+                    in_tunnel=False,
+                    section_index=0,
+                    lat=float(portal["coord"][0]),
+                    lon=float(portal["coord"][1]),
+                    heading_deg=float(portal["bearingDeg"]),
+                )
+            )
+
+        focus_flight = active_raw[chosen_id]
+        snapshot_id = self._next_token("ts-snap")
+        identity = SnapshotIdentity(
+            snapshot_id=snapshot_id,
+            session_id=session_id,
+            source_sec=source_sec,
+            source_clock=source_clock,
+            focus_target_id=chosen_id,
+            focus_flight_id=int(focus_flight.flight_id),
+            scene_key=str(scene_key),
+            random_seed=int(random_seed),
+            duration_sec=int(duration_sec),
+        )
+        return SceneSnapshot(
+            identity=identity,
+            projection=ProjectionSpec(),
+            wind_speed=wind_spd,
+            wind_bearing=wind_brg,
+            auto_weather=auto_weather,
+            rail_length_m=float(rail_copy.length),
+            sections=tuple(sections),
+            stations=stations,
+            drones=tuple(drones),
+            trains=tuple(trains),
+            next_departures=tuple(rail_snap.get("timetable") or ()),
+        )
 
     def capture_field(self, monitor, field_code: str) -> dict:
         """载入 157 处候选田块之一建立田内植保标准推演快照，读取实时监测当前风场与列车时刻表。"""

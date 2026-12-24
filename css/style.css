@@ -2216,3 +2216,135 @@ body.hide-panel-sandbox .sandbox-controls,
 body.hide-panel-sandbox .sandbox-cards-col {
   display: none !important;
 }
+
+/* ================= TokSim 联调推演卡片与多方案对照表样式 ================= */
+.detail-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.toksim-card {
+  border-color: rgba(71, 220, 255, 0.32);
+}
+
+.toksim-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(71, 220, 255, 0.16);
+  color: #7ee8ff;
+}
+.toksim-status-pill.is-completed {
+  background: rgba(54, 211, 158, 0.18);
+  color: #5eead4;
+}
+.toksim-status-pill.is-failed {
+  background: rgba(255, 92, 92, 0.2);
+  color: #ff8a8a;
+}
+.toksim-status-pill.is-cancelled {
+  background: rgba(148, 163, 184, 0.2);
+  color: #cbd5e1;
+}
+
+.toksim-scheme-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 6px 0;
+}
+
+.toksim-expire-banner {
+  margin: 6px 0;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 185, 70, 0.55);
+  background: rgba(255, 165, 38, 0.16);
+  color: #ffd38a;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.toksim-error-box {
+  margin: 6px 0;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 92, 92, 0.5);
+  background: rgba(255, 72, 72, 0.15);
+  color: #ffb3b3;
+  font-size: 11.5px;
+  word-break: break-word;
+}
+
+.toksim-meta-line {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin: 4px 0 6px;
+  line-height: 1.45;
+}
+
+.toksim-table-wrap {
+  overflow-x: auto;
+  margin-top: 4px;
+}
+
+.toksim-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.toksim-table th,
+.toksim-table td {
+  padding: 5px 4px;
+  border-bottom: 1px solid rgba(116, 162, 204, 0.16);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.toksim-table th {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.toksim-replay-link {
+  color: #6ce5ff;
+  text-decoration: none;
+  font-weight: 600;
+}
+.toksim-replay-link:hover {
+  text-decoration: underline;
+}
+
+.toksim-legend-bar {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(116, 162, 204, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.toksim-legend-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.leg-toksim-base {
+  border-top: 2.5px dashed #ff9f43 !important;
+  background: none !important;
+}
+
+.leg-toksim-alt {
+  border-top: 2.5px dotted #22d3ee !important;
+  background: none !important;
+}
