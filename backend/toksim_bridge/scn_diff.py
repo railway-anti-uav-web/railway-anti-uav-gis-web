@@ -31,6 +31,12 @@ TRAIN_CHECK_KEYS = (
     "MileageM", "SpeedKmh", "EntrySec", "DelaySec", "SpeedLimit", "Approaching",
 )
 
+# 需要核对的一体化综合监测反制站（DEV-STATION）关键参数清单
+STATION_CHECK_KEYS = (
+    "Position", "Range", "SectorLeft", "SectorRight", "ScanRate",
+    "LoudRange", "Message", "JamRange", "Modes", "StationId", "Methods",
+)
+
 
 def parse_scn_file(path: Path | str) -> dict[str, Any]:
     """解析 GB2312 / UTF-8 编码的 .scn XML，按 profile / env / entities / routes / tasks 分桶提取。"""
@@ -154,8 +160,14 @@ def compare_scn_roundtrip(original_scn: Path | str, platform_scn: Path | str,
                 "actual": "<MISSING_ENTITY>",
             })
             continue
-        keys = DRONE_CHECK_KEYS if cls in ("UAV-INTRUDER", "UAV-PATROL") else (
-            TRAIN_CHECK_KEYS if cls == "TRAIN" else ("Position", "Range", "Methods")
+        keys = (
+            DRONE_CHECK_KEYS
+            if cls in ("UAV-INTRUDER", "UAV-PATROL")
+            else (
+                TRAIN_CHECK_KEYS
+                if cls == "TRAIN"
+                else (STATION_CHECK_KEYS if cls == "DEV-STATION" else ("Position", "Range", "Methods"))
+            )
         )
         for key in keys:
             va = info["params"].get(key)
@@ -178,10 +190,13 @@ def compare_scn_roundtrip(original_scn: Path | str, platform_scn: Path | str,
         t0_ents = {e.get("name"): e for e in (t0_data.get("entities") or []) if e.get("name")}
         for ename, info in orig["entities"].items():
             cls = info["itemClass"]
-            if cls not in ("UAV-INTRUDER", "UAV-PATROL", "TRAIN"):
+            if cls not in ("UAV-INTRUDER", "UAV-PATROL", "TRAIN", "DEV-STATION"):
                 continue
             t0_ent = t0_ents.get(ename)
             if t0_ent is None:
+                # 兼容仅记录移动实体的轻量测试 t0_state.json；当包含综合站时严格核对其三项量程
+                if cls == "DEV-STATION":
+                    continue
                 diffs.append({
                     "stage": "original_vs_engine_t0",
                     "scope": f"Entity:{ename}",
@@ -204,6 +219,12 @@ def compare_scn_roundtrip(original_scn: Path | str, platform_scn: Path | str,
                 checks = [
                     ("Vx", info["params"].get("Vx"), t0_ent.get("vx")),
                     ("MileageM", info["params"].get("MileageM"), t0_ent.get("rail_s")),
+                ]
+            elif cls == "DEV-STATION":
+                checks = [
+                    ("Range", info["params"].get("Range"), t0_ent.get("range")),
+                    ("LoudRange", info["params"].get("LoudRange"), t0_ent.get("loud_range")),
+                    ("JamRange", info["params"].get("JamRange"), t0_ent.get("jam_range")),
                 ]
             for field_name, exp_val, act_val in checks:
                 exp_norm = None if str(exp_val).lower() == "none" else exp_val

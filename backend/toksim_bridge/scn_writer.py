@@ -4,7 +4,8 @@
 1. JSScnProfile 只写固定字段，布尔值一律写 "true" / "false"（避开 Java Boolean.valueOf("1") 变成 false）；
 2. 全局快照身份、投影原点、仿真时长与后续列车班次写入 JSEnvironment（会被完整保留并再导出）；
 3. 任何 <Parameter> 严禁写空字符串 ""（会被 Java 跳过丢弃），缺失值统一写 "none"，数值 0 写 "0"；
-4. 所有实体均使用 TokSim 型号库已注册的 7 类铁路实体，不引入未知 ItemClass。
+4. 所有实体均使用 TokSim 型号库已注册的 8 类铁路实体（含一体化综合监测反制站 DEV-STATION
+   与独立网捕处置机 UAV-NET），不引入未知 ItemClass。
 """
 
 from __future__ import annotations
@@ -20,11 +21,7 @@ from .snapshot_model import DroneSnapshot, SceneSnapshot, StationSnapshot, Train
 
 # 用于合并铁路正线的去重容差（经纬度约 1 厘米）
 _POINT_DEDUP_EPS = 1e-7
-# 同一站点多类地面设备（雷达 / 喊话 / 干扰）的经纬度错位偏移量，防止地图标注重叠
-_LOUD_OFFSET_LAT = -0.00018
-_LOUD_OFFSET_LON = 0.00042
-_JAM_OFFSET_LAT = 0.00016
-_JAM_OFFSET_LON = -0.00045
+# 关键站点旁独立待命网捕处置机（UAV-NET）的经纬度偏移量，避免与地面综合站标注重叠
 _NET_OFFSET_LAT = 0.00065
 _NET_OFFSET_LON = -0.00010
 
@@ -261,64 +258,61 @@ def _build_train_blocks(trains: tuple[TrainSnapshot, ...], rail_route_name: str)
     return entity_blocks, task_blocks
 
 
+def _merge_station_methods(raw_methods: tuple[str, ...]) -> str:
+    """合并站点基础探测/喊话能力与原驱离手段清单，去重后输出逗号分隔串。"""
+    ordered: list[str] = []
+    base = ("radar", "acoustic", "sms_voice")
+    extras = raw_methods if raw_methods else ("gps_spoof", "rf_rth")
+    for item in (*base, *extras):
+        text = str(item or "").strip()
+        if text and text.lower() != "none" and text not in ordered:
+            ordered.append(text)
+    return ",".join(ordered) if ordered else "radar,acoustic,sms_voice,gps_spoof,rf_rth"
+
+
 def _build_station_blocks(stations: tuple[StationSnapshot, ...]) -> list[str]:
-    """将铁路沿线监测/反制站展开为不重叠的 RADAR / DEV-LOUD / DEV-JAM / UAV-NET 防护实体。"""
+    """将每座铁路沿线监测/反制站导出为单一一体化综合站（DEV-STATION），关键站保留独立网捕机（UAV-NET）。
+
+    设计说明（方案 A）：
+    - 单座地面站点同时集成警戒雷达探测、声光喊话与定向干扰/诱骗三种固定子能力，
+      统一以 1 个 `DEV-STATION` 实体导出，彻底消除 3D 地图上三类设备标注重叠混乱的问题；
+    - 雷达警戒半径（`Range`）、声光喊话半径（`LoudRange`）与定向干扰半径（`JamRange`）
+      各自独立写入参数，引擎在执行对应手段时分别按各自作用距离校验；
+    - 网捕处置机（`UAV-NET`）因需起飞移动拦截，仍保持为独立可移动飞行器实体。
+    """
     blocks: list[str] = []
     for idx, st in enumerate(stations):
-        methods_csv = ",".join(st.methods) if st.methods else "acoustic,gps_spoof,rf_rth"
-        # 1. 每座站点均布设全向警戒雷达（SectorLeft=0, SectorRight=360，避免半盲区）
+        methods_csv = _merge_station_methods(st.methods)
+        loud_range = min(st.range_meters, 650.0)
+        jam_range = min(st.range_meters, 1000.0)
         blocks.append(
             _item_block(
-                "RADAR",
+                "DEV-STATION",
                 [
                     ("Side", "1"),
-                    ("EntityName", _fmt_str(f"警戒雷达-{st.name}")),
+                    ("EntityName", _fmt_str(st.name)),
                     ("Position", f"{st.lat:.7f},{st.lon:.7f},0"),
+                    # 雷达警戒探测子能力参数（全向 0~360° 扫描，避免半盲区）
                     ("Range", _fmt_opt_num(st.range_meters, 1)),
                     ("Power", "1"),
                     ("SectorLeft", "0"),
                     ("SectorRight", "360"),
                     ("ScanRate", "15"),
-                    ("Mission", _fmt_str(f"{st.name} 低空目标警戒探测")),
-                    ("StationId", _fmt_str(st.station_id)),
-                ],
-            )
-        )
-        # 2. 声光喊话（兼承载一级柔性喊话与短信语音提醒能力标记）
-        blocks.append(
-            _item_block(
-                "DEV-LOUD",
-                [
-                    ("Side", "1"),
-                    ("EntityName", _fmt_str(f"声光喊话-{st.name}")),
-                    ("Position", f"{st.lat + _LOUD_OFFSET_LAT:.7f},{st.lon + _LOUD_OFFSET_LON:.7f},0"),
-                    ("Range", _fmt_opt_num(min(st.range_meters, 650.0), 1)),
-                    ("Power", "1"),
+                    # 声光喊话子能力参数
+                    ("LoudRange", _fmt_opt_num(loud_range, 1)),
                     ("Message", _fmt_str(f"{st.name}铁路预警：您已接近高铁防护区，请立即远离线路")),
-                    ("Mission", _fmt_str(f"{st.name} 柔性喊话劝离")),
-                    ("StationId", _fmt_str(st.station_id)),
-                    ("Methods", "acoustic,sms_voice"),
-                ],
-            )
-        )
-        # 3. 定向干扰/诱骗/低功率激光一体设备（按方案用 Methods 参数扩展可用手段清单）
-        blocks.append(
-            _item_block(
-                "DEV-JAM",
-                [
-                    ("Side", "1"),
-                    ("EntityName", _fmt_str(f"定向干扰-{st.name}")),
-                    ("Position", f"{st.lat + _JAM_OFFSET_LAT:.7f},{st.lon + _JAM_OFFSET_LON:.7f},0"),
-                    ("Range", _fmt_opt_num(min(st.range_meters, 1000.0), 1)),
-                    ("Power", "1"),
+                    # 定向干扰/诱骗子能力参数
+                    ("JamRange", _fmt_opt_num(jam_range, 1)),
                     ("Modes", "return,land"),
-                    ("Mission", _fmt_str(f"{st.name} 定向干扰与诱骗反制")),
+                    # 站点标识与综合驱离能力清单
+                    ("Mission", _fmt_str(f"{st.name} 综合监测探测、声光喊话与定向干扰反制")),
                     ("StationId", _fmt_str(st.station_id)),
+                    ("StationType", _fmt_str(st.station_type)),
                     ("Methods", _fmt_str(methods_csv)),
                 ],
             )
         )
-        # 4. 在中间高墩桥关键站（或第 2 座站点）部署网捕与伴飞处置无人机
+        # 在中间高墩桥关键站（或仅 1 座站点时）部署独立的可移动网捕处置无人机
         if idx == 1 or (len(stations) == 1 and idx == 0):
             blocks.append(
                 _item_block(

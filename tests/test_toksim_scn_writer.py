@@ -222,12 +222,35 @@ class TestTokSimScnWriter(unittest.TestCase):
             self.assertEqual(c_params["SignalLost"], "true")
             self.assertEqual(c_params["FieldCode"], "none")
 
-            # 7. 实体名称全局唯一，且 CSimTask 执行者全部命中实体名
+            # 7. 每座地面站合并导出为单一 DEV-STATION 综合站（不再拆成 RADAR/DEV-LOUD/DEV-JAM 重叠标注）
+            station_items = [
+                (name, item) for name, item in parsed["entities"].items()
+                if item["itemClass"] == "DEV-STATION"
+            ]
+            self.assertEqual(len(station_items), 2)
+            legacy_split = [
+                name for name, item in parsed["entities"].items()
+                if item["itemClass"] in ("RADAR", "DEV-LOUD", "DEV-JAM")
+            ]
+            self.assertEqual(legacy_split, [])
+            st_w = parsed["entities"]["桥西低空雷达站"]["params"]
+            self.assertEqual(st_w["Range"], "1650")
+            self.assertEqual(st_w["LoudRange"], "650")
+            self.assertEqual(st_w["JamRange"], "1000")
+            self.assertEqual(st_w["Modes"], "return,land")
+            self.assertIn("radar", st_w["Methods"])
+            self.assertIn("acoustic", st_w["Methods"])
+            self.assertIn("rf_rth", st_w["Methods"])
+            # 独立可移动网捕处置机仅在高墩桥关键站保留 1 架
+            net_items = [name for name, item in parsed["entities"].items() if item["itemClass"] == "UAV-NET"]
+            self.assertEqual(net_items, ["网捕处置机-高墩桥光电点"])
+
+            # 8. 实体名称全局唯一，且 CSimTask 执行者全部命中实体名
             entity_names = set(parsed["entities"].keys())
             for exec_name in parsed["tasks"]:
                 self.assertIn(exec_name, entity_names)
 
-            # 8. 露头段与地下短隧段均有独立 JSRoute
+            # 9. 露头段与地下短隧段均有独立 JSRoute
             route_kinds = {r["params"].get("SectionKind") for r in parsed["routes"].values()}
             self.assertTrue({"full_track", "exposed", "tunnel"}.issubset(route_kinds))
 
@@ -257,6 +280,7 @@ class TestTokSimScnWriter(unittest.TestCase):
                             {"name": "B#2", "wp_idx": 3, "battery": 20.4612, "payload": 17.5521, "phase": "田内往返", "loop": False},
                             {"name": "C#1", "wp_idx": 1, "battery": None, "payload": 0.0, "phase": "进场", "loop": False},
                             {"name": "G1742", "vx": 65.28, "rail_s": 1827.8},
+                            {"name": "桥西低空雷达站", "type": "station", "range": 1650.0, "loud_range": 650.0, "jam_range": 1000.0},
                         ]
                     },
                     ensure_ascii=False,
@@ -265,7 +289,7 @@ class TestTokSimScnWriter(unittest.TestCase):
             )
             report = compare_scn_roundtrip(base_scn, base_scn, t0_file)
             self.assertTrue(report["passed"], f"预期一致但发现差异: {report['diffs']}")
-            self.assertEqual(report["engineT0Checked"], 3)
+            self.assertEqual(report["engineT0Checked"], 4)
             md_path = write_diff_markdown(report, layout.diff_report("baseline"))
             self.assertIn("全部一致", md_path.read_text(encoding="utf-8"))
 
