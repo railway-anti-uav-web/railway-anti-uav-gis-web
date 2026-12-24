@@ -241,9 +241,19 @@ class TestTokSimScnWriter(unittest.TestCase):
             self.assertIn("radar", st_w["Methods"])
             self.assertIn("acoustic", st_w["Methods"])
             self.assertIn("rf_rth", st_w["Methods"])
-            # 独立可移动网捕处置机仅在高墩桥关键站保留 1 架
-            net_items = [name for name, item in parsed["entities"].items() if item["itemClass"] == "UAV-NET"]
-            self.assertEqual(net_items, ["网捕处置机-高墩桥光电点"])
+            # 南北分侧双待命网捕机分别位于高墩桥站铁路南北两侧 120m 警戒带外沿，带绕飞参数
+            net_items = sorted(name for name, item in parsed["entities"].items() if item["itemClass"] == "UAV-NET")
+            self.assertEqual(net_items, ["网捕处置机-北侧", "网捕处置机-南侧"])
+            net_n = parsed["entities"]["网捕处置机-北侧"]["params"]
+            net_s = parsed["entities"]["网捕处置机-南侧"]["params"]
+            self.assertEqual(net_n["PatrolSide"], "north")
+            self.assertEqual(net_s["PatrolSide"], "south")
+            self.assertEqual(net_n["GuardOffsetM"], "115")
+            self.assertEqual(net_n["AvoidExposedRail"], "true")
+            # 北侧机纬度应严格大于南侧机，确保分居铁路两侧警戒带外沿
+            n_lat = float(net_n["Position"].split(",")[0])
+            s_lat = float(net_s["Position"].split(",")[0])
+            self.assertGreater(n_lat, s_lat)
 
             # 8. 实体名称全局唯一，且 CSimTask 执行者全部命中实体名
             entity_names = set(parsed["entities"].keys())

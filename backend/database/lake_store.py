@@ -925,7 +925,7 @@ class LakeStore:
                        wind_speed, wind_bearing, folder_path, scn_path, manifest_path,
                        created_at, meta_json
                 FROM toksim_snapshots
-                ORDER BY created_at DESC
+                ORDER BY created_at DESC, rowid DESC
                 LIMIT ?
                 """,
                 (int(limit),),

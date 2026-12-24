@@ -37,6 +37,12 @@ STATION_CHECK_KEYS = (
     "LoudRange", "Message", "JamRange", "Modes", "StationId", "Methods",
 )
 
+# 需要核对的网捕处置机（UAV-NET）关键参数清单（含南北分侧归属与警戒线绕飞偏移）
+UAV_NET_CHECK_KEYS = (
+    "Position", "Speed", "Alt", "CaptureRadius", "PatrolSide",
+    "GuardOffsetM", "AvoidExposedRail", "Methods",
+)
+
 
 def parse_scn_file(path: Path | str) -> dict[str, Any]:
     """解析 GB2312 / UTF-8 编码的 .scn XML，按 profile / env / entities / routes / tasks 分桶提取。"""
@@ -166,7 +172,11 @@ def compare_scn_roundtrip(original_scn: Path | str, platform_scn: Path | str,
             else (
                 TRAIN_CHECK_KEYS
                 if cls == "TRAIN"
-                else (STATION_CHECK_KEYS if cls == "DEV-STATION" else ("Position", "Range", "Methods"))
+                else (
+                    STATION_CHECK_KEYS
+                    if cls == "DEV-STATION"
+                    else (UAV_NET_CHECK_KEYS if cls == "UAV-NET" else ("Position", "Range", "Methods"))
+                )
             )
         )
         for key in keys:
@@ -190,12 +200,12 @@ def compare_scn_roundtrip(original_scn: Path | str, platform_scn: Path | str,
         t0_ents = {e.get("name"): e for e in (t0_data.get("entities") or []) if e.get("name")}
         for ename, info in orig["entities"].items():
             cls = info["itemClass"]
-            if cls not in ("UAV-INTRUDER", "UAV-PATROL", "TRAIN", "DEV-STATION"):
+            if cls not in ("UAV-INTRUDER", "UAV-PATROL", "TRAIN", "DEV-STATION", "UAV-NET"):
                 continue
             t0_ent = t0_ents.get(ename)
             if t0_ent is None:
-                # 兼容仅记录移动实体的轻量测试 t0_state.json；当包含综合站时严格核对其三项量程
-                if cls == "DEV-STATION":
+                # 兼容仅记录移动实体的轻量测试 t0_state.json；当包含综合站/网捕机时严格核对其关键参数
+                if cls in ("DEV-STATION", "UAV-NET"):
                     continue
                 diffs.append({
                     "stage": "original_vs_engine_t0",
@@ -225,6 +235,11 @@ def compare_scn_roundtrip(original_scn: Path | str, platform_scn: Path | str,
                     ("Range", info["params"].get("Range"), t0_ent.get("range")),
                     ("LoudRange", info["params"].get("LoudRange"), t0_ent.get("loud_range")),
                     ("JamRange", info["params"].get("JamRange"), t0_ent.get("jam_range")),
+                ]
+            elif cls == "UAV-NET":
+                checks = [
+                    ("PatrolSide", info["params"].get("PatrolSide"), t0_ent.get("patrol_side")),
+                    ("GuardOffsetM", info["params"].get("GuardOffsetM"), t0_ent.get("guard_offset_m")),
                 ]
             for field_name, exp_val, act_val in checks:
                 exp_norm = None if str(exp_val).lower() == "none" else exp_val
