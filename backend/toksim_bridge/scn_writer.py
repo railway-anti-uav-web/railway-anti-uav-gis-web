@@ -4,7 +4,8 @@
 1. JSScnProfile 只写固定字段，布尔值一律写 "true" / "false"（避开 Java Boolean.valueOf("1") 变成 false）；
 2. 全局快照身份、投影原点、仿真时长与后续列车班次写入 JSEnvironment（会被完整保留并再导出）；
 3. 任何 <Parameter> 严禁写空字符串 ""（会被 Java 跳过丢弃），缺失值统一写 "none"，数值 0 写 "0"；
-4. 所有实体均使用 TokSim 型号库已注册的 7 类铁路实体，不引入未知 ItemClass。
+4. 所有实体均使用 TokSim 型号库已注册的 8 类铁路实体（含一体化综合监测反制站 DEV-STATION
+   与独立网捕处置机 UAV-NET），不引入未知 ItemClass。
 """
 
 from __future__ import annotations
@@ -20,13 +21,13 @@ from .snapshot_model import DroneSnapshot, SceneSnapshot, StationSnapshot, Train
 
 # 用于合并铁路正线的去重容差（经纬度约 1 厘米）
 _POINT_DEDUP_EPS = 1e-7
-# 同一站点多类地面设备（雷达 / 喊话 / 干扰）的经纬度错位偏移量，防止地图标注重叠
-_LOUD_OFFSET_LAT = -0.00018
-_LOUD_OFFSET_LON = 0.00042
-_JAM_OFFSET_LAT = 0.00016
-_JAM_OFFSET_LON = -0.00045
-_NET_OFFSET_LAT = 0.00065
-_NET_OFFSET_LON = -0.00010
+# 己方网捕处置机（UAV-NET）默认沿 100m 警戒带外沿绕飞的安全走廊偏移（米，位于 110~120m）
+_NET_GUARD_OFFSET_M = 115.0
+# 南北分侧网捕机初始待命点距铁路中线的法向偏移（米，确保开局即位于 100m 警戒带外侧安全区）
+_NET_STANDBY_OFFSET_M = 120.0
+# 当快照缺少铁路折线时的兜底南北经纬度偏移量（约 120m）
+_NET_FALLBACK_OFFSET_LAT = 0.00108
+_NET_FALLBACK_OFFSET_LON = 0.00025
 
 
 @dataclass(frozen=True)
@@ -261,83 +262,143 @@ def _build_train_blocks(trains: tuple[TrainSnapshot, ...], rail_route_name: str)
     return entity_blocks, task_blocks
 
 
-def _build_station_blocks(stations: tuple[StationSnapshot, ...]) -> list[str]:
-    """将铁路沿线监测/反制站展开为不重叠的 RADAR / DEV-LOUD / DEV-JAM / UAV-NET 防护实体。"""
+def _merge_station_methods(raw_methods: tuple[str, ...]) -> str:
+    """合并站点基础探测/喊话能力与原驱离手段清单，去重后输出逗号分隔串。"""
+    ordered: list[str] = []
+    base = ("radar", "acoustic", "sms_voice")
+    extras = raw_methods if raw_methods else ("gps_spoof", "rf_rth")
+    for item in (*base, *extras):
+        text = str(item or "").strip()
+        if text and text.lower() != "none" and text not in ordered:
+            ordered.append(text)
+    return ",".join(ordered) if ordered else "radar,acoustic,sms_voice,gps_spoof,rf_rth"
+
+
+def _compute_net_standby_positions(snapshot: SceneSnapshot,
+                                   st: StationSnapshot) -> tuple[tuple[float, float], tuple[float, float]]:
+    """沿铁路法向在关键站南北两侧 120m 警戒带外沿计算两架网捕机待命坐标，返回 `(北侧坐标, 南侧坐标)`。"""
+    rail_pts = _merge_full_railway_points(snapshot)
+    if len(rail_pts) < 2:
+        north = (st.lat + _NET_FALLBACK_OFFSET_LAT, st.lon - _NET_FALLBACK_OFFSET_LON)
+        south = (st.lat - _NET_FALLBACK_OFFSET_LAT, st.lon + _NET_FALLBACK_OFFSET_LON)
+        return north, south
+
+    proj = snapshot.projection
+    m_lat = float(proj.meters_per_deg_lat or 111132.0)
+    m_lon = float(proj.meters_per_deg_lon_at_equator or 111320.0) * math.cos(math.radians(proj.lat0))
+
+    def to_xy(lat: float, lon: float) -> tuple[float, float]:
+        """将经纬度坐标转换为快照投影平面米制坐标 `(x, y)`。"""
+        return (lon - proj.lon0) * m_lon, (lat - proj.lat0) * m_lat
+
+    def to_ll(x: float, y: float) -> tuple[float, float]:
+        """将快照投影平面米制坐标还原为 `(lat, lon)` 经纬度。"""
+        return proj.lat0 + y / m_lat, proj.lon0 + x / m_lon
+
+    sx, sy = to_xy(st.lat, st.lon)
+    best: tuple[float, float, float, float, float] | None = None
+    rail_xy = [to_xy(lat, lon) for lat, lon in rail_pts]
+    for i in range(len(rail_xy) - 1):
+        ax, ay = rail_xy[i]
+        bx, by = rail_xy[i + 1]
+        dx, dy = bx - ax, by - ay
+        seg = math.hypot(dx, dy)
+        if seg < 1e-6:
+            continue
+        t = max(0.0, min(1.0, ((sx - ax) * dx + (sy - ay) * dy) / (seg * seg)))
+        px, py = ax + dx * t, ay + dy * t
+        d = math.hypot(sx - px, sy - py)
+        # 左法向 (-dy/seg, dx/seg)；若指偏南则翻转，使 (nx, ny) 始终指向地理北侧
+        nx, ny = -dy / seg, dx / seg
+        if ny < 0.0:
+            nx, ny = -nx, -ny
+        if best is None or d < best[0]:
+            best = (d, px, py, nx, ny)
+
+    if best is None:
+        north = (st.lat + _NET_FALLBACK_OFFSET_LAT, st.lon - _NET_FALLBACK_OFFSET_LON)
+        south = (st.lat - _NET_FALLBACK_OFFSET_LAT, st.lon + _NET_FALLBACK_OFFSET_LON)
+        return north, south
+
+    _d, px, py, nx, ny = best
+    # 顺铁路方向微微错开 25m，保证南北网捕机与综合站标注在 3D 俯视图里层次清晰、完全不重叠
+    north_ll = to_ll(px + nx * _NET_STANDBY_OFFSET_M - ny * 25.0, py + ny * _NET_STANDBY_OFFSET_M + nx * 25.0)
+    south_ll = to_ll(px - nx * _NET_STANDBY_OFFSET_M + ny * 25.0, py - ny * _NET_STANDBY_OFFSET_M - nx * 25.0)
+    return north_ll, south_ll
+
+
+def _build_station_blocks(snapshot: SceneSnapshot) -> list[str]:
+    """将每座铁路沿线监测/反制站导出为单一一体化综合站（DEV-STATION），关键站部署南北分侧双网捕机（UAV-NET）。
+
+    设计说明（方案 A + 网捕机 A+B 结合安全绕飞）：
+    - 单座地面站点同时集成警戒雷达探测、声光喊话与定向干扰/诱骗三种固定子能力，
+      统一以 1 个 `DEV-STATION` 实体导出，彻底消除 3D 地图上三类设备标注重叠混乱的问题；
+    - 雷达警戒半径（`Range`）、声光喊话半径（`LoudRange`）与定向干扰半径（`JamRange`）
+      各自独立写入参数，引擎在执行对应手段时分别按各自作用距离校验；
+    - 在中间高墩桥关键站分别于铁路南北两侧 120m 警戒带外沿部署 `网捕处置机-北侧` 与 `网捕处置机-南侧`：
+      常规优先同侧响应不跨线；仅同侧无空闲时由对侧机沿 115m 警戒带外沿经地下短隧上方安全跨线支援。
+    """
     blocks: list[str] = []
+    stations = snapshot.stations
     for idx, st in enumerate(stations):
-        methods_csv = ",".join(st.methods) if st.methods else "acoustic,gps_spoof,rf_rth"
-        # 1. 每座站点均布设全向警戒雷达（SectorLeft=0, SectorRight=360，避免半盲区）
+        methods_csv = _merge_station_methods(st.methods)
+        loud_range = min(st.range_meters, 650.0)
+        jam_range = min(st.range_meters, 1000.0)
         blocks.append(
             _item_block(
-                "RADAR",
+                "DEV-STATION",
                 [
                     ("Side", "1"),
-                    ("EntityName", _fmt_str(f"警戒雷达-{st.name}")),
+                    ("EntityName", _fmt_str(st.name)),
                     ("Position", f"{st.lat:.7f},{st.lon:.7f},0"),
+                    # 雷达警戒探测子能力参数（全向 0~360° 扫描，避免半盲区）
                     ("Range", _fmt_opt_num(st.range_meters, 1)),
                     ("Power", "1"),
                     ("SectorLeft", "0"),
                     ("SectorRight", "360"),
                     ("ScanRate", "15"),
-                    ("Mission", _fmt_str(f"{st.name} 低空目标警戒探测")),
-                    ("StationId", _fmt_str(st.station_id)),
-                ],
-            )
-        )
-        # 2. 声光喊话（兼承载一级柔性喊话与短信语音提醒能力标记）
-        blocks.append(
-            _item_block(
-                "DEV-LOUD",
-                [
-                    ("Side", "1"),
-                    ("EntityName", _fmt_str(f"声光喊话-{st.name}")),
-                    ("Position", f"{st.lat + _LOUD_OFFSET_LAT:.7f},{st.lon + _LOUD_OFFSET_LON:.7f},0"),
-                    ("Range", _fmt_opt_num(min(st.range_meters, 650.0), 1)),
-                    ("Power", "1"),
+                    # 声光喊话子能力参数
+                    ("LoudRange", _fmt_opt_num(loud_range, 1)),
                     ("Message", _fmt_str(f"{st.name}铁路预警：您已接近高铁防护区，请立即远离线路")),
-                    ("Mission", _fmt_str(f"{st.name} 柔性喊话劝离")),
-                    ("StationId", _fmt_str(st.station_id)),
-                    ("Methods", "acoustic,sms_voice"),
-                ],
-            )
-        )
-        # 3. 定向干扰/诱骗/低功率激光一体设备（按方案用 Methods 参数扩展可用手段清单）
-        blocks.append(
-            _item_block(
-                "DEV-JAM",
-                [
-                    ("Side", "1"),
-                    ("EntityName", _fmt_str(f"定向干扰-{st.name}")),
-                    ("Position", f"{st.lat + _JAM_OFFSET_LAT:.7f},{st.lon + _JAM_OFFSET_LON:.7f},0"),
-                    ("Range", _fmt_opt_num(min(st.range_meters, 1000.0), 1)),
-                    ("Power", "1"),
+                    # 定向干扰/诱骗子能力参数
+                    ("JamRange", _fmt_opt_num(jam_range, 1)),
                     ("Modes", "return,land"),
-                    ("Mission", _fmt_str(f"{st.name} 定向干扰与诱骗反制")),
+                    # 站点标识与综合驱离能力清单
+                    ("Mission", _fmt_str(f"{st.name} 综合监测探测、声光喊话与定向干扰反制")),
                     ("StationId", _fmt_str(st.station_id)),
+                    ("StationType", _fmt_str(st.station_type)),
                     ("Methods", _fmt_str(methods_csv)),
                 ],
             )
         )
-        # 4. 在中间高墩桥关键站（或第 2 座站点）部署网捕与伴飞处置无人机
+        # 在中间高墩桥关键站（或仅 1 座站点时）按南北分侧在 120m 警戒带外沿各部署 1 架待命网捕机
         if idx == 1 or (len(stations) == 1 and idx == 0):
-            blocks.append(
-                _item_block(
-                    "UAV-NET",
-                    [
-                        ("Side", "1"),
-                        ("EntityName", _fmt_str(f"网捕处置机-{st.name}")),
-                        ("Position", f"{st.lat + _NET_OFFSET_LAT:.7f},{st.lon + _NET_OFFSET_LON:.7f},0"),
-                        ("Speed", "26"),
-                        ("Alt", "65"),
-                        ("CaptureRadius", "45"),
-                        ("Standoff", "25"),
-                        ("Mission", _fmt_str(f"{st.name} 伴飞引导与高危网捕处置")),
-                        ("Weave", "0"),
-                        ("StationId", _fmt_str(st.station_id)),
-                        ("Methods", "companion_uav,net_capture"),
-                    ],
+            north_ll, south_ll = _compute_net_standby_positions(snapshot, st)
+            for side_key, side_cn, (nlat, nlon) in (
+                ("north", "北侧", north_ll),
+                ("south", "南侧", south_ll),
+            ):
+                blocks.append(
+                    _item_block(
+                        "UAV-NET",
+                        [
+                            ("Side", "1"),
+                            ("EntityName", _fmt_str(f"网捕处置机-{side_cn}")),
+                            ("Position", f"{nlat:.7f},{nlon:.7f},0"),
+                            ("Speed", "26"),
+                            ("Alt", "65"),
+                            ("CaptureRadius", "45"),
+                            ("Standoff", "25"),
+                            ("Mission", _fmt_str(f"{st.name}{side_cn}警戒线外沿伴飞与安全网捕处置")),
+                            ("Weave", "0"),
+                            ("PatrolSide", side_key),
+                            ("GuardOffsetM", _fmt_opt_num(_NET_GUARD_OFFSET_M, 1)),
+                            ("AvoidExposedRail", "true"),
+                            ("StationId", _fmt_str(st.station_id)),
+                            ("Methods", "companion_uav,net_capture"),
+                        ],
+                    )
                 )
-            )
     return blocks
 
 
@@ -499,7 +560,7 @@ def render_snapshot_scn(snapshot: SceneSnapshot, override: SchemeOverride | None
     profile_xml = _build_profile_block(snapshot, final_name, start_dt)
     env_xml = _build_env_block(snapshot, ov)
     train_blocks, train_tasks = _build_train_blocks(snapshot.trains, rail_route_name)
-    station_blocks = _build_station_blocks(snapshot.stations)
+    station_blocks = _build_station_blocks(snapshot)
     red_drones, blue_drones, drone_tasks = _build_drone_blocks(snapshot, ov)
     ctrl_blocks = _build_railway_control_blocks(snapshot, rail_route_name)
 
